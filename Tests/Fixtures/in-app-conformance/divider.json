@@ -1,0 +1,22 @@
+[
+  {
+    "case": "required",
+    "component": {
+      "type": "divider"
+    }
+  },
+  {
+    "case": "every-property",
+    "component": {
+      "type": "divider",
+      "color": "accent"
+    }
+  },
+  {
+    "case": "variant-text-colour",
+    "component": {
+      "type": "divider",
+      "color": "text"
+    }
+  }
+]

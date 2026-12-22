@@ -14,8 +14,12 @@ final class SignedInUser: @unchecked Sendable {
     /// is never taken.
     let tokenSubject: String?
 
+    /// Opened once in-app messages know of this sign-in (`Identity.arrived(within:)`).
+    let arriving: Gate
+
     /// `now`: the device's clock as the token arrives (see ``expiryOf(_:now:)``).
-    init(token: String, now: Date = Date()) {
+    init(token: String, now: Date = Date(), arriving: Gate = Gate()) {
+        self.arriving = arriving
         let claims = claimsOf(token)
         current = Locked((token, expiryOf(claims, now: now)))
         tokenSubject = claims.subject
@@ -69,6 +73,9 @@ final class Identity: @unchecked Sendable {
         /// Counts signIn() and end() calls, so only the latest sets the user.
         var calls = 0
         var signingIn: Task<Void, Error>?
+        /// Opens once the latest sign-in has signed its user in, before the work that follows
+        /// it, such as push registration, which may be slow; or once it ended without.
+        var arriving: Gate?
         var pendingRefresh: Task<String, Error>?
         /// The user `logout()` is signing out: still signed in to send and detach, but new
         /// events and app opens no longer join them.
@@ -172,12 +179,15 @@ final class Identity: @unchecked Sendable {
         let task = state.withLock { state -> Task<Void, Error> in
             state.calls += 1
             let call = state.calls
+            let arriving = Gate()
+            state.arriving = arriving
             let task = Task {
+                defer { arriving.open() }
                 let userToken: String
                 if let token { userToken = token } else { userToken = try await self.fetchToken() }
                 let user = self.state.withLock { state -> SignedInUser? in
                     guard state.calls == call else { return nil }
-                    let user = SignedInUser(token: userToken, now: self.now())
+                    let user = SignedInUser(token: userToken, now: self.now(), arriving: arriving)
                     state.user = user
                     state.leaving = call <= state.logoutThrough ? user : nil
                     state.pendingRefresh = nil
@@ -216,6 +226,14 @@ final class Identity: @unchecked Sendable {
     /// superseded it, and is left alone. Work it began once signed in carries on.
     func abandonSignIn(_ call: Int) {
         state.withLock { if $0.calls == call { $0.calls += 1 } }
+    }
+
+    /// Waits, for `seconds` at most, until the latest sign-in has signed its user in, or ended
+    /// without: not for the push registration that follows.
+    func arrived(within seconds: Double) async -> Bool {
+        guard let arriving = state.withLock({ $0.arriving }) else { return true }
+        await arriving.wait(upTo: seconds)
+        return arriving.isOpen
     }
 
     /// Waits for the latest sign-in. Its own caller handles its errors.

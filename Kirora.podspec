@@ -6,7 +6,7 @@
 Pod::Spec.new do |s|
   s.name             = 'Kirora'
   s.version          = '0.1.0'
-  s.summary          = 'Kirora for iOS: events, sessions, consent and push for signed-in users.'
+  s.summary          = 'Kirora for iOS: events, sessions, consent, push, in-app messages and the inbox for signed-in users.'
   s.homepage         = 'https://github.com/kiroratech/kirora-ios'
   s.license          = { :type => 'MIT', :file => 'LICENSE' }
   s.author           = 'Kirora'
@@ -17,5 +17,5 @@ Pod::Spec.new do |s|
 
   s.source_files     = 'Sources/Kirora/**/*.swift'
   s.resource_bundles = { 'Kirora_Privacy' => ['Sources/Kirora/PrivacyInfo.xcprivacy'] }
-  s.frameworks       = 'Foundation', 'UIKit', 'UserNotifications'
+  s.frameworks       = 'Foundation', 'UIKit', 'UserNotifications', 'WebKit', 'AVFoundation', 'AVKit', 'Network', 'StoreKit', 'SwiftUI'
 end

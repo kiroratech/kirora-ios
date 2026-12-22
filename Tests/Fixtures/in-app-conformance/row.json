@@ -1,0 +1,132 @@
+[
+  {
+    "case": "required",
+    "component": {
+      "type": "row",
+      "children": [
+        {
+          "type": "text",
+          "text": "Left"
+        },
+        {
+          "type": "text",
+          "text": "Right"
+        }
+      ]
+    }
+  },
+  {
+    "case": "every-property",
+    "component": {
+      "type": "row",
+      "id": "promo_row",
+      "children": [
+        {
+          "type": "text",
+          "text": "Upgrade"
+        },
+        {
+          "type": "button",
+          "id": "go",
+          "text": "Go",
+          "actions": [
+            {
+              "type": "dismiss"
+            }
+          ]
+        }
+      ],
+      "gap": 12,
+      "align": "center",
+      "justify": "spaceBetween",
+      "padding": [8, 16, 8, 16],
+      "width": "fill",
+      "height": 64,
+      "backgroundColor": "accent",
+      "borderColor": "text",
+      "borderRadius": 12
+    }
+  },
+  {
+    "case": "variant-tappable",
+    "component": {
+      "type": "row",
+      "id": "open_setup",
+      "label": "Finish setting up",
+      "actions": [
+        {
+          "type": "openUrl",
+          "url": "https://example.com/setup"
+        }
+      ],
+      "children": [
+        {
+          "type": "text",
+          "text": "Finish setting up"
+        }
+      ],
+      "padding": 16
+    }
+  },
+  {
+    "case": "variant-scrollable",
+    "component": {
+      "type": "row",
+      "scrollable": true,
+      "gap": 10,
+      "children": [
+        {
+          "type": "column",
+          "width": 132,
+          "gap": 6,
+          "children": [
+            {
+              "type": "text",
+              "text": "Morning run",
+              "fontWeight": "bold"
+            },
+            {
+              "type": "text",
+              "text": "25 min",
+              "variant": "caption"
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "width": 132,
+          "gap": 6,
+          "children": [
+            {
+              "type": "text",
+              "text": "Core basics",
+              "fontWeight": "bold"
+            },
+            {
+              "type": "text",
+              "text": "12 min",
+              "variant": "caption"
+            }
+          ]
+        },
+        {
+          "type": "column",
+          "width": 132,
+          "gap": 6,
+          "children": [
+            {
+              "type": "text",
+              "text": "Stretch",
+              "fontWeight": "bold"
+            },
+            {
+              "type": "text",
+              "text": "10 min",
+              "variant": "caption"
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

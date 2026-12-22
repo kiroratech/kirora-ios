@@ -960,6 +960,7 @@ struct ReviewFixTests {
     @Test func aBeforeSendWaitingOnAnotherTrackingThreadDoesNotFreeze() async throws {
         let app = TestApp()
         let otherTracked = DispatchSemaphore(value: 0)
+        let heardOther = Locked(false)
         let client = Locked<Kirora?>(nil)
         let kirora = app.start(trackSessions: false, beforeSend: { event in
             guard event.name == "First" else { return event }
@@ -968,15 +969,14 @@ struct ReviewFixTests {
                 client.current?.track("Second")
                 otherTracked.signal()
             }
-            _ = otherTracked.wait(timeout: .now() + 2)
+            // Frozen, the other thread can't track, and this times out.
+            heardOther.withLock { $0 = otherTracked.wait(timeout: .now() + 5) == .success }
             return event
         })
         client.withLock { $0 = kirora }
         try await kirora.identify(userToken("u"))
-        let started = Date()
         kirora.track("First")
-        // Frozen, it would wait out the hook's 2 seconds; a busy machine may take over 1.
-        #expect(Date().timeIntervalSince(started) < 1.5)
+        #expect(heardOther.current)
         await kirora.flush()
         #expect(Set(app.server.sentEventNames) == ["First", "Second"])
         client.withLock { $0 = nil }
@@ -1366,23 +1366,26 @@ struct LaunchIOTests {
     @Test func aSlowStateFileNeverHoldsUpTheAppAtLaunch() async throws {
         let app = TestApp()
         let url = app.directory.appendingPathComponent("slow-state.json")
-        // The file's queue busy for 300ms before its first read.
+        // The file's queue held busy until the client exists: a client that waited for it
+        // would only be let go by the timeout.
+        let created = DispatchSemaphore(value: 0)
+        let readWaitedOut = Locked(false)
         let file = PersistentFile(url: url, onError: { _ in })
-        file.readSoon { _ in Thread.sleep(forTimeInterval: 0.3) }
+        file.readSoon { _ in readWaitedOut.withLock { $0 = created.wait(timeout: .now() + 5) == .timedOut } }
         let environment = KiroraEnvironment(
             transport: app.server, store: FileKeyValueStore(file: file), refusals: MemoryKeyValueStore(),
             eventsFile: { _ in PersistentFile(url: app.directory.appendingPathComponent("slow-events.json"), onError: { _ in }) },
             lifecycle: LaunchingLifecycle(), pushPlatform: app.push, tokens: app.tokens, deviceInfo: app.deviceInfo,
             timing: app.timing, tokenTimeout: 30, now: { Date() }, installPushIntegration: { _ in }
         )
-        let started = Date()
         let kirora = Kirora(
             options: KiroraOptions(clientKey: "kirora_pk_test", logLevel: .none, apiUrl: "https://api.test.kirora.io"),
             environment: environment
         )
-        #expect(Date().timeIntervalSince(started) < 0.15)
+        created.signal()
         // The launch is still handled, once the file is read: its visit begins.
         #expect(await eventually { kirora.getState().sessionId != nil })
+        #expect(!readWaitedOut.current)
         kirora.destroy()
     }
 }

@@ -1,0 +1,68 @@
+[
+  {
+    "case": "required",
+    "component": {
+      "type": "textField",
+      "questionId": "comment",
+      "label": "Comment"
+    }
+  },
+  {
+    "case": "every-property",
+    "component": {
+      "type": "textField",
+      "questionId": "team_size",
+      "label": "Team size",
+      "inputType": "number",
+      "placeholder": "Team size",
+      "minValue": 1,
+      "maxValue": 10000,
+      "decimalPlaces": 0,
+      "required": true,
+      "requiredMessage": "Enter your team size",
+      "invalidMessage": "Enter a number from 1 to 10,000"
+    }
+  },
+  {
+    "case": "variant-multiline",
+    "component": {
+      "type": "textField",
+      "questionId": "other",
+      "label": "Tell us what",
+      "placeholder": "Tell us what",
+      "lines": 3,
+      "maxLength": 500
+    }
+  },
+  {
+    "case": "variant-name",
+    "component": {
+      "type": "textField",
+      "questionId": "first_name",
+      "label": "First name",
+      "showLabel": true,
+      "autocomplete": "given-name",
+      "minLength": 2,
+      "maxLength": 50,
+      "required": true
+    }
+  },
+  {
+    "case": "variant-phone-picker",
+    "component": {
+      "type": "textField",
+      "questionId": "phone",
+      "label": "Phone",
+      "inputType": "phone",
+      "autocomplete": "tel",
+      "countryPicker": true,
+      "defaultCountry": "GB",
+      "countries": [
+        ["FR", "33"],
+        ["GB", "44"],
+        ["NG", "234"],
+        ["US", "1"]
+      ]
+    }
+  }
+]

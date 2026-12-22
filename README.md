@@ -1,10 +1,10 @@
 # Kirora iOS SDK
 
-Connect your iOS app's signed-in users to their Kirora contacts. Track their events for segments, journeys, goals and campaigns, and register their devices for push notifications.
+Connect your iOS app's signed-in users to their Kirora contacts. Track their events for segments, journeys, goals and campaigns, register their devices for push notifications, and show them in-app messages and an inbox.
 
 The SDK has an offline event queue, session tracking, separate consent controls and an optional notification service extension for delivery reports, images and buttons. It has no third-party dependencies; FirebaseMessaging is optional and supplied by your app if you send through Firebase.
 
-[Quickstart](#quickstart) · [How Kirora uses this data](#how-kirora-uses-this-data) · [Events and sessions](#events-and-sessions) · [Consent](#consent) · [Push notifications](#push-notifications) · [API reference](#api-reference) · [Troubleshooting](#troubleshooting)
+[Quickstart](#quickstart) · [How Kirora uses this data](#how-kirora-uses-this-data) · [Events and sessions](#events-and-sessions) · [Consent](#consent) · [Push notifications](#push-notifications) · [In-app messages and the inbox](#in-app-messages-and-the-inbox) · [API reference](#api-reference) · [Troubleshooting](#troubleshooting)
 
 ## Installation
 
@@ -14,7 +14,7 @@ In Xcode, choose **File → Add Package Dependencies**, enter `https://github.co
 
 | Product | Target | Purpose |
 | --- | --- | --- |
-| `Kirora` | Your app | Identity, events, sessions, consent and push |
+| `Kirora` | Your app | Identity, events, sessions, consent, push, in-app messages and the inbox |
 | `KiroraNotificationService` | Your Notification Service Extension | Delivery reports, images and buttons; independent of `Kirora` |
 
 In a `Package.swift`: `.package(url: "https://github.com/kiroratech/kirora-ios", from: "0.1.0")`.
@@ -138,7 +138,7 @@ The person signed in to your app is a **contact** in Kirora, matched by the toke
 - **Goals** are measured from your own events (Starter plan and above).
 - **Campaigns** send to a list, a segment or rules; a push campaign names the push app.
 
-The SDK doesn't set contact attributes (name, email, plan): set those from your server. It tracks nothing anonymously: events from before sign-in wait on the device and are sent as the next user to sign in.
+The SDK doesn't set contact attributes (name, email, plan) itself: set those from your server. A question in an in-app message can save the user's answer to an attribute, such as their email, when the campaign says so. It tracks nothing anonymously: events from before sign-in wait on the device and are sent as the next user to sign in.
 
 ## Identity and logout
 
@@ -249,7 +249,9 @@ let status = await kirora.getPushStatus()             // .enabled, .disabled, .d
 
 `.granted` also turns push back on if `setPushEnabled(false)` turned it off, and registers the device. Check `getPushStatus()` to see whether registration succeeded.
 
-The SDK hooks the APNs callbacks and notification taps automatically. It registers again when the user or token changes, or after a day, sending the app and OS versions, language and time zone.
+An in-app message can also ask for permission, from a button set up in Kirora. If the user allows it and the button says so, it also saves their marketing consent, as `setPushConsent(true)` does.
+
+The SDK hooks the APNs callbacks and notification taps automatically. It sets itself as `UNUserNotificationCenter.current().delegate` and passes everything that isn't Kirora's on to the delegate your app had, or sets later; reading `delegate` back gives Kirora's. It registers again when the user or token changes, or after a day, sending the app and OS versions, language and time zone.
 
 **Firebase:** if your push app uses FCM, install and configure FirebaseMessaging (with its APNs key) in your app. Kirora reads its token at runtime. In Firebase's installation-ID mode (FirebaseMessaging 12.16 or later, with `FirebaseMessagingInstallationIdEnabled` set to `YES` in Info.plist), Kirora registers the device with Firebase and sends its installation ID instead.
 
@@ -277,7 +279,8 @@ To hear taps in your own code:
 ```swift
 Kirora.addNotificationClickListener { tap in
     // tap.data: the push's keys, your own included. tap.buttonIndex: nil for the
-    // notification itself. tap.link: the link the SDK opened, if any.
+    // notification itself. tap.actionIdentifier: the notification action's identifier.
+    // tap.link: the link the SDK opened, if any.
 }
 ```
 
@@ -335,6 +338,110 @@ If the app sets `apiUrl`, add a `KiroraApiUrl` string with the same address to t
 
 Without the extension, there are no delivery reports, images or buttons. Taps still work.
 
+## In-app messages and the inbox
+
+In-app messages are on by default and follow your workspace's setting. While a user is signed in and the app is in the foreground, the SDK keeps a connection to Kirora open. Kirora decides who gets which message and when. The SDK checks with Kirora just before it shows each one, and draws it with UIKit in your app's light or dark mode, at the user's text size and with VoiceOver support. Nothing needs setting up for modal, fullscreen and banner messages.
+
+```swift
+let kirora = Kirora(options: KiroraOptions(
+    clientKey: "kirora_pk_…",
+    fetchUserToken: { try await MyServer.kiroraToken() },
+    inApp: KiroraInAppOptions(startPaused: true), // nothing covers your splash screen
+    linkSchemes: ["myapp"],                       // links may open https and myapp://
+    handleInAppAction: { action in
+        if action.action == "openChat" { Chat.open(topic: action.value) }
+    }
+))
+
+// Once your first screen shows:
+kirora.resumeInApp()
+```
+
+- **Screens.** A message can be limited to some screens. The SDK matches the name from your latest `trackScreenView(_:)`, so call it on each screen you want to target.
+- **Links.** A message's links open `https` and the schemes in `linkSchemes`; `handleDeepLink` gets each one first. A link with another scheme isn't opened.
+- **App actions.** A button can ask your app to do something, such as open your chat: `handleInAppAction` gets the action's name and value.
+- **Pausing.** `pauseInApp()` keeps new messages off screen, for example during checkout, until `resumeInApp()`.
+- **On demand.** `try await kirora.showMessage("<campaign id>")` shows a campaign set to show on demand, for a help link. It runs after the calls you made before it, so the message goes to whoever `identify()` signed in. If nobody is signed in or the connection to Kirora isn't open yet, it waits up to 10 seconds for both.
+- **Custom HTML.** Messages with custom HTML show only with `allowCustomHtml: true`, in a web view that can load nothing but HTTPS images and fonts.
+- **Off.** `inApp: .off` turns in-app messages and the inbox off in this app.
+- **Upgrading.** In-app messages are on by default, including after you upgrade from 0.1. If you aren't ready to show them, set `inApp: .off` until you are.
+
+### Inline messages and tooltips
+
+An inline message shows inside your screen, at a placement you add. The placement takes no room until it has a message:
+
+```swift
+// SwiftUI
+KiroraPlacement(placementId: "home-banner")
+// UIKit
+let placement = KiroraPlacementView(placementId: "home-banner")
+```
+
+A tooltip points at a view you mark with the id named in Kirora. It waits until that view is on screen:
+
+```swift
+Button("Save") { save() }.kiroraElement("save-button") // SwiftUI
+saveButton.kiroraElementId = "save-button"              // UIKit
+```
+
+### The inbox
+
+`KiroraInboxButton()` (SwiftUI) or `KiroraInboxButtonView()` (UIKit) draws the inbox button as your workspace's inbox settings say, with the unread count, and opens the SDK's inbox panel. Put it where you want it, such as in a navigation bar. `openInbox()` opens the same panel from your own button. When the user taps a link in the panel, it closes if the link opens in your app: `handleDeepLink` returned `true`, or it's one of your app's own links. It stays open for a link in the browser or another app.
+
+To show the inbox in a screen or tab of your own instead, place `KiroraInbox()` (SwiftUI) or `KiroraInboxView()` (UIKit). It draws the same list as the panel and fills the space you give it:
+
+```swift
+NavigationView {
+    KiroraInbox().navigationBarTitle("Messages")
+}
+```
+
+It has no title or close button, since the screen is yours. VoiceOver still reads the inbox's title. It shows nothing while nobody is signed in or in-app messages are off. Links open through `handleDeepLink`, as they do from the panel.
+
+The inbox starts with the newest 100 messages. The list loads older ones as the user scrolls down, and reconnects when they pull down while offline.
+
+The button and the list follow your workspace's theme. To change their look in code, set `inboxTheme`, or call `setInboxTheme(_:)` later, for example when the user turns on dark mode in your app:
+
+```swift
+kirora.setInboxTheme(KiroraInboxTheme(
+    colors: [
+        "accent": "#0F7B5F",                                       // light and dark mode
+        "background": .init(light: "#FBF7F0", dark: "#101814"),
+    ],
+    fontFamily: "Inter",                                           // a font your app bundles
+    baseFontSize: 17,
+    mode: .dark                                                    // or .light, or .system (the default)
+))
+```
+
+What you leave out keeps the workspace's look, and `setInboxTheme(nil)` goes back to it. In-app messages don't change. `borderRadius` and `shadow` have no effect on iOS yet, because the panel fills the screen.
+
+To draw your own list, read the messages and listen for changes. Show each message's whole title and body:
+
+```swift
+let registration = kirora.addInboxListener { change in
+    badge.count = change.unreadCount
+    list.show(change.messages) // KiroraInboxMessage: title, body, iconUrl, imageUrl, actionUrl, buttons, sentAt, read, deletable
+}
+try await kirora.fetchNextInboxPage()                         // loads older messages, while change.hasMore is true
+kirora.openInboxMessage(message.messageId)                    // opens its link, marks it read, reports the tap
+try await kirora.markInboxMessageRead(message.messageId, read: false)
+try await kirora.deleteInboxMessage(message.messageId)        // only where message.deletable is true
+registration.remove()
+```
+
+### Hearing what happens
+
+`addInAppListener` tells your app when a message is shown, clicked, dismissed, or fails to show. Each `KiroraInAppEvent` has the `messageId` and `dispatchId`, the `componentId` of the button tapped, the `reason` a message failed, and the message's `extras` when it has any. It only hears: it can't change what the message does.
+
+```swift
+kirora.addInAppListener { event in
+    Analytics.log("in-app \(event.kind)", ["message": event.messageId])
+}
+```
+
+Without tracking consent, Kirora hears only the user's answers and a tap that saves a choice; your listeners still hear everything.
+
 ## API reference
 
 ### Options
@@ -343,15 +450,20 @@ Without the extension, there are no delivery reports, images or buttons. Taps st
 | --- | --- | --- |
 | `clientKey` | Required | Workspace's public SDK key |
 | `fetchUserToken` | `nil` | `@Sendable () async throws -> String?`; fetches a token from your server (30-second timeout). Throw or return `nil` when there's none: `identify()` then throws `UserTokenError` |
+| `onAuthenticationFailed` | `nil` | `@MainActor @Sendable (AuthenticationFailureReason) -> Void`; the user's token failed in the background |
 | `push` | `nil` | `.enabled` or `KiroraPushOptions(pushAppId:)` |
 | `requireTrackingConsent` | `false` | Track nothing until `setTrackingConsent(true)` |
 | `trackSessions` | `true` | Session events and `context.sessionId` |
 | `trackAppLifecycle` | `false` | Automatic application lifecycle events |
 | `logLevel` | `.error` | `.none`, `.error` or `.debug` |
-| `onAuthenticationFailed` | `nil` | `@MainActor @Sendable (AuthenticationFailureReason) -> Void`; the user's token failed in the background |
-| `handleDeepLink` | `nil` | `@MainActor @Sendable (URL) -> Bool`; your own push-link routing |
+| `handleDeepLink` | `nil` | `@MainActor @Sendable (URL) -> Bool`; your own routing for push and in-app links |
 | `apiUrl` | `https://api.kirora.io` | API address for staging or private deployments |
 | `beforeSend` | `nil` | Change or drop each event before it's stored |
+| `inApp` | on | `KiroraInAppOptions(enabled:startPaused:)`, or `.off` |
+| `inboxTheme` | `nil` | `KiroraInboxTheme`; the look of the inbox button and list, over your workspace's theme |
+| `linkSchemes` | `[]` | Schemes in-app links may open besides `https` |
+| `allowCustomHtml` | `false` | Show messages with custom HTML, sandboxed |
+| `handleInAppAction` | `nil` | `@MainActor @Sendable (KiroraInAppAction) -> Void`; runs a message's app actions; `KiroraInAppAction` has the `action`, its `value`, `messageId` and `dispatchId` |
 
 ### Methods
 
@@ -371,12 +483,25 @@ Without the extension, there are no delivery reports, images or buttons. Taps st
 | `flush() async` | Tries to send queued events now |
 | `destroy()` | Stops the client; queued events stay for the next one |
 | `Kirora.addNotificationClickListener(_:) -> KiroraListenerRegistration` | Static. Hears taps on Kirora pushes and their buttons |
+| `pauseInApp()` / `resumeInApp()` | Keeps new in-app messages off screen, or shows what's ready |
+| `showMessage(_ campaignId: String) async throws` | Shows a campaign set to show on demand |
+| `addInAppListener(_:) -> KiroraListenerRegistration` | Hears messages shown, clicked, dismissed and failed |
+| `openInbox()` / `closeInbox()` | Opens or closes the SDK's inbox panel |
+| `addInboxListener(_:) -> KiroraListenerRegistration` | Hears the inbox at once and on every change |
+| `setInboxTheme(_ theme: KiroraInboxTheme?)` | Changes the look of the inbox button and list; `nil` goes back to your workspace's |
+| `getInboxMessages() -> [KiroraInboxMessage]` | The inbox messages loaded so far, newest first |
+| `fetchNextInboxPage() async throws` | Loads the next older messages; does nothing when there are none |
+| `markInboxMessageRead(_:read:) async throws` / `markAllInboxMessagesRead() async throws` | Read or unread on all the user's devices |
+| `deleteInboxMessage(_:) async throws` | Deletes it on all the user's devices, where it's deletable |
+| `openInboxMessage(_:button:)` | Opens its link or a button's, marks it read and reports the tap |
+
+`removeInAppListener(_:)` and `removeInboxListener(_:)` do what the registration's `remove()` does.
 
 `KiroraState` has `isInitialized`, `isIdentified`, `deviceId`, `sessionId`, `pushToken`, `trackingConsent`, `pushConsent` and `queuedEventCount`. It's for diagnostics, not proof that Kirora accepted anything.
 
 ### Errors
 
-- `KiroraApiError` (a `KiroraError`): the API's status, optional `code` and `retryAfterMs`.
+- `KiroraApiError` (a `KiroraError`): the API's status, optional `code` and `retryAfterMs`. `isRetryable` is true when trying again later may work.
 - `UserTokenError`: `fetchUserToken` threw, returned nothing or timed out; `underlying` is the cause.
 - `KiroraError`: a setup or network failure.
 
@@ -395,10 +520,13 @@ Files live under `Application Support/io.kirora.sdk/`, excluded from backups, in
 | `events-<hash>.json` | The queued events |
 | `state.json` | Device id and secret, visit, preferences, last push registration |
 | `consent.json` | A second copy of a tracking refusal |
+| `in-app-<hash>.json` | The signed-in user's waiting in-app messages and inbox, the banners and inline messages shown this visit, and closed messages' ids |
+| `in-app-reports-<hash>.json` | In-app reports waiting to be sent |
+| `Caches/io.kirora.sdk/images/` | Message and inbox images, up to 50 MB, which iOS may clear |
 | Extension's `UserDefaults` | The order of Kirora's button categories |
 | Memory only | User tokens |
 
-Both products include a `PrivacyInfo.xcprivacy` manifest. Your App Store disclosures must still cover the events and properties you choose to send.
+Both products include a `PrivacyInfo.xcprivacy` manifest. It covers what the SDK collects by itself. Your App Store disclosures must still cover the events and properties you choose to send, and, if your campaigns ask questions, what users type in: for example email address, phone number or other user content.
 
 ## Verify your integration
 

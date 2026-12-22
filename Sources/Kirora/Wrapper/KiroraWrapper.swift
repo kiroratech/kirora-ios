@@ -18,11 +18,11 @@ public enum KiroraWrapper {
     /// the client. A name Kirora doesn't know, or a version it would refuse (other than 1 to
     /// 40 of `0-9 A-Z a-z . + -`), is ignored and logged: Kirora would refuse every call.
     public static func setSDK(name: String, version: String) {
-        guard let header = sdkHeaderValue(name: name, version: version) else {
+        guard let identity = wrapperIdentity(name: name, version: version) else {
             Log(level: .error).error("setSDK ignored: expected kirora-react-native or kirora-flutter, and a version of 1 to 40 of 0-9 A-Z a-z . + -")
             return
         }
-        sdkHeader.withLock { $0 = header }
+        sdkIdentity.withLock { $0 = identity }
     }
 
     /// Hooks the SDK into the app's push callbacks (the APNs token, taps, foreground display)
@@ -265,16 +265,36 @@ func wrapperData(_ userInfo: [AnyHashable: Any]) -> [String: Any] {
     return data
 }
 
-/// The `Kirora-SDK` header: this SDK's own, or the wrapper's.
-let sdkHeader = Locked("kirora-ios/\(sdkVersion)")
+/// Which SDK this is: its name and version for `Kirora-SDK`, and its platform in in-app
+/// messages' SDK details (format 13.1).
+struct SDKIdentity: Sendable, Equatable {
+    let name: String
+    let version: String
+    let platform: String
+
+    var header: String { "\(name)/\(version)" }
+    /// The version without a pre-release or build part: format 13.1's three numbers.
+    var releaseVersion: String {
+        version.split(whereSeparator: { $0 == "-" || $0 == "+" }).first.map(String.init) ?? version
+    }
+}
+
+/// This SDK, or the wrapper that set its own.
+let sdkIdentity = Locked(SDKIdentity(name: "kirora-ios", version: sdkVersion, platform: "ios"))
+
+/// A wrapper's identity, or nil if the name or version isn't one Kirora accepts.
+func wrapperIdentity(name: String, version: String) -> SDKIdentity? {
+    guard let platform = wrapperSDKPlatforms[name], isValidVersion(version) else { return nil }
+    return SDKIdentity(name: name, version: version, platform: platform)
+}
 
 /// `Kirora-SDK` for a wrapper, or nil if the name or version isn't one.
 func sdkHeaderValue(name: String, version: String) -> String? {
-    wrapperSDKNames.contains(name) && isValidVersion(version) ? "\(name)/\(version)" : nil
+    wrapperIdentity(name: name, version: version)?.header
 }
 
-/// The SDK names Kirora accepts in `Kirora-SDK` from a wrapper.
-private let wrapperSDKNames: Set<String> = ["kirora-react-native", "kirora-flutter"]
+/// The SDK names Kirora accepts in `Kirora-SDK` from a wrapper, with their platform.
+private let wrapperSDKPlatforms = ["kirora-react-native": "reactNative", "kirora-flutter": "flutter"]
 
 /// Kirora's own rule for the version (`[0-9A-Za-z.+-]{1,40}`): anything else is refused with
 /// a 400 on every call.

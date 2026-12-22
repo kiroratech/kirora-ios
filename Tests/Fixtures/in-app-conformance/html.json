@@ -1,0 +1,31 @@
+[
+  {
+    "case": "required",
+    "component": {
+      "type": "html",
+      "id": "custom",
+      "title": "A custom message",
+      "html": "<!doctype html><p>Hello</p>"
+    }
+  },
+  {
+    "case": "every-property",
+    "component": {
+      "type": "html",
+      "id": "custom_full",
+      "title": "A custom message",
+      "height": 240,
+      "html": "<!doctype html><html><body><p>Hello</p><button onclick=\"kirora.perform({type:'dismiss'})\">Close</button></body></html>"
+    }
+  },
+  {
+    "case": "variant-short",
+    "component": {
+      "type": "html",
+      "id": "custom_short",
+      "title": "A banner",
+      "height": 48,
+      "html": "<!doctype html><p>Sale ends today</p>"
+    }
+  }
+]

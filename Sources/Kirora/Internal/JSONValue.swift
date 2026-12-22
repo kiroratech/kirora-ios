@@ -13,20 +13,47 @@ enum JSONValue: Sendable, Equatable, Codable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
-        if container.decodeNil() {
+        // Words and objects first, as most of it is: each type tried and refused is slow.
+        if let value = try? container.decode(String.self) {
+            self = .string(value)
+        } else if let value = try? container.decode([String: JSONValue].self) {
+            self = .object(value)
+        } else if let value = try? container.decode([JSONValue].self) {
+            self = .array(value)
+        } else if container.decodeNil() {
             self = .null
         } else if let value = try? container.decode(Bool.self) {
             self = .bool(value)
         } else if let value = try? container.decode(Int64.self) {
             self = .int(value)
-        } else if let value = try? container.decode(Double.self) {
-            self = .double(value)
-        } else if let value = try? container.decode(String.self) {
-            self = .string(value)
-        } else if let value = try? container.decode([JSONValue].self) {
-            self = .array(value)
         } else {
-            self = .object(try container.decode([String: JSONValue].self))
+            self = .double(try container.decode(Double.self))
+        }
+    }
+
+    /// `data` as JSON: what Kirora sends. Much faster than decoding through `Codable`, which
+    /// tries each type in turn, and refuses what's nested deeper than `maxDepth`, which
+    /// would run out of stack further on.
+    static func parse(_ data: Data) throws -> JSONValue {
+        try parsed(JSONSerialization.jsonObject(with: data, options: .fragmentsAllowed), depth: 0)
+    }
+
+    /// `value`, which `JSONSerialization` made: only its own types.
+    private static func parsed(_ value: Any, depth: Int) throws -> JSONValue {
+        guard depth <= maxDepth else { throw Unrepresentable(description: "nested too deeply") }
+        switch value {
+        case let value as NSString: return .string(value as String)
+        case let value as NSNumber: return try fromNumber(value)
+        case let value as NSDictionary:
+            var object: [String: JSONValue] = [:]
+            object.reserveCapacity(value.count)
+            for (key, item) in value {
+                guard let key = key as? String else { continue }
+                object[key] = try parsed(item, depth: depth + 1)
+            }
+            return .object(object)
+        case let value as NSArray: return .array(try value.map { try parsed($0, depth: depth + 1) })
+        default: return .null
         }
     }
 
@@ -46,6 +73,23 @@ enum JSONValue: Sendable, Equatable, Codable {
     subscript(key: String) -> JSONValue? {
         if case .object(let object) = self { return object[key] }
         return nil
+    }
+
+    /// A whole number: an integer, or a double with no fraction (JSON doesn't tell them apart).
+    var intValue: Int? {
+        switch self {
+        case .int(let value): return Int(exactly: value)
+        case .double(let value) where value.rounded() == value && abs(value) < 9_007_199_254_740_992: return Int(value)
+        default: return nil
+        }
+    }
+
+    var doubleValue: Double? {
+        switch self {
+        case .int(let value): return Double(value)
+        case .double(let value): return value
+        default: return nil
+        }
     }
 
     var stringValue: String? {

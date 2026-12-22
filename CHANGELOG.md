@@ -1,5 +1,99 @@
 # Kirora iOS SDK
 
+## Unreleased
+
+### In-app messages and the inbox
+
+- In-app messages: modal, fullscreen, banner, inline and tooltip messages, drawn with
+  UIKit in light and dark mode, at the user's text size and with VoiceOver. On by
+  default, following the workspace's setting; `inApp: .off` turns them off. Kirora is
+  asked before each one shows.
+- Every component of the message format: rows (including rows that scroll sideways),
+  columns, stacks, tabs, text with links (underlined or struck through, in four
+  weights), images (including icons drawn in one colour), buttons, lists, dividers,
+  spacers, countdowns, progress bars, videos (files, YouTube and Vimeo), and questions
+  (choices in six styles, with a detail such as a price at each option's end, text,
+  email, phone with a country picker, number and checkbox), with steps, branches and
+  progress.
+- Actions: links (`https` and the new `linkSchemes` option, through `handleDeepLink`),
+  steps, submit, track, close, push permission, saving an attribute, a rating prompt,
+  copying text, snooze, showing the next message, completing a response, and app
+  actions through the new `handleInAppAction` option.
+- Timing: a message's screens (from `trackScreenView(_:)`), its delay and its trigger
+  event. A message on screen goes back to waiting when the app moves to a screen its
+  rules don't name, unless it's a modal or fullscreen message the user has typed or
+  chosen something in. A step with screens of its own shows only on those.
+  `pauseInApp()` and `resumeInApp()`, with `KiroraInAppOptions(startPaused:)`; a
+  message's delay keeps counting while paused, so one that's ready shows on resuming.
+  `showMessage(_:)` shows a campaign set to show on demand, on any screen, even if the
+  user closed it before. It runs after the calls made before it, as the user they leave
+  signed in. If nobody is signed in or the connection isn't open yet, it waits up to 10
+  seconds for both.
+- Custom HTML with the new `allowCustomHtml` option, in a web view that loads nothing but
+  HTTPS images and fonts. It can track at most 10 events each time it's shown.
+- Inline messages in `KiroraPlacement` / `KiroraPlacementView`, and tooltips pointing at
+  views marked with `.kiroraElement(_:)` / `kiroraElementId`. A tooltip waits while its
+  view is hidden or scrolled out of sight. A tap outside a tooltip closes it, and still
+  does what it does in your app.
+- Dropdowns with more than 10 options, and the phone question's country list, can be
+  searched.
+- A copy button shows a tick once the text is copied. Animated GIFs play, unless the user
+  has turned on Reduce Motion.
+- The inbox: `KiroraInboxButton` / `KiroraInboxButtonView` opens the SDK's full-screen
+  inbox panel, as `openInbox()` does. Each message has an options button to mark it read
+  or unread, or delete it. If the inbox can't load, it says so, with "Try again".
+- For your own inbox list: `addInboxListener(_:)`, `getInboxMessages()`,
+  `markInboxMessageRead(_:read:)`, `markAllInboxMessagesRead()`, `deleteInboxMessage(_:)`
+  and `openInboxMessage(_:button:)`. A message's `buttons` end before the first whose link
+  your app may not open.
+- The inbox in a screen or tab of your own: `KiroraInbox` (SwiftUI) and `KiroraInboxView`
+  (UIKit) draw the same list as the panel, in the space you give them.
+- The inbox's own words, such as "Mark all as read", come from your workspace's inbox
+  settings, in the user's language where you've given it.
+- The inbox starts with the newest 100 messages. The list loads older ones as the user
+  scrolls down; for your own list, use `hasMore` in `KiroraInboxChange` and
+  `fetchNextInboxPage()`. The unread count always covers the whole inbox.
+- The look of the inbox button and list can be set in code, over the workspace's theme:
+  the new `inboxTheme` option and `setInboxTheme(_:)`, with colours, a font, a text size,
+  and light or dark mode.
+- Pulling down the inbox while it's offline connects again at once.
+- The inbox panel closes when a message's link opens in your app, so the screen it opens
+  isn't hidden behind the panel. It stays open when a browser or another app opens the
+  link. While it's open, new messages wait until it closes. After 5 seconds without a
+  connection, it says you're offline and shows your saved messages.
+- Text in custom HTML follows the user's text size. A box with a fixed height grows when
+  a larger text size needs more room, rather than cut the words off.
+- Images are made no larger than the screen before they're shown, and kept for later
+  launches in the app's caches, up to 50 MB; one over 10 MB isn't shown.
+- A banner with a carousel scrolls it when the user drags it, rather than closing.
+- In a row, a button set to fit stays on one line, and the text beside it wraps, but
+  never narrower than its longest word; past that, the button's words end in "…". A
+  component's own corner radius goes up to 999, for circles and pills.
+- The inbox button takes the workspace's icon and colours as soon as they arrive, even
+  when no message changed.
+- `KiroraPlacement` in SwiftUI is the right height from its first layout on iOS 16 and
+  later.
+- VoiceOver's escape gesture goes back a step in a modal, fullscreen message or tooltip,
+  keeping the answers, as the message's own back button does; on the first step, it
+  closes the message.
+- `addInAppListener(_:)` hears messages shown, clicked, dismissed and failed.
+- CocoaPods: `Kirora` now links WebKit, AVFoundation, StoreKit and SwiftUI, which iOS
+  provides.
+- `logout()` takes the user's messages off screen and closes the inbox first, before it
+  waits to send their last events. With nobody signed in, it also forgets the in-app
+  messages and inbox the last user left saved on the device.
+
+### Fixed
+
+- After `logout()`, a Wi-Fi sign-in page could stop the SDK from removing the device's push
+  registration, so the signed-out user's notifications kept arriving. The SDK now tries
+  again.
+- The details of errors in the SDK's logs are private: shown while debugging, hidden in
+  logs collected from devices.
+- The privacy manifest now declares the time-since-boot API the SDK uses to measure time
+  between events in the app (reason `35F9.1`). Without it, App Store Connect warns about
+  the upload.
+
 ## 0.1.0 (2026-11-23)
 
 First release: event tracking, sessions, screen views, app lifecycle events, tracking

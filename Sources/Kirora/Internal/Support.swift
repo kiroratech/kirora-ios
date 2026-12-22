@@ -4,7 +4,7 @@ import os.log
 /// The version sent in `Kirora-SDK`. Bumped on release.
 let sdkVersion = "0.1.0"
 /// What `Kirora-SDK` says: this SDK, or a wrapper that set its own (``KiroraWrapper/setSDK(name:version:)``).
-var sdkName: String { sdkHeader.current }
+var sdkName: String { sdkIdentity.current.header }
 
 /// A value guarded by a lock, for state shared across threads.
 final class Locked<Value>: @unchecked Sendable {
@@ -34,6 +34,41 @@ extension Locked where Value == Bool {
         }
     }
 }
+
+/// A reference that doesn't keep its object alive.
+struct Weak<Value: AnyObject> {
+    weak var value: Value?
+    init(_ value: Value? = nil) { self.value = value }
+}
+
+/// A listener the app added: what it's sent reaches it on the main actor, in the order
+/// sent, until it's stopped. One sent before it stops but not yet heard isn't heard.
+final class AppListener<Value: Sendable>: Sendable {
+    private let values: AsyncStream<Value>.Continuation
+    private let stopped = Locked(false)
+
+    init(_ listener: @escaping @MainActor @Sendable (Value) -> Void) {
+        let (stream, values) = AsyncStream<Value>.makeStream()
+        self.values = values
+        let stopped = stopped
+        Task { @MainActor in
+            for await value in stream {
+                if stopped.current { break }
+                listener(value)
+            }
+        }
+    }
+
+    func send(_ value: Value) { values.yield(value) }
+
+    func stop() {
+        stopped.withLock { $0 = true }
+        values.finish()
+    }
+}
+
+/// Seconds since the device started: elapsed time, never moved by a clock change.
+func uptime() -> Double { ProcessInfo.processInfo.systemUptime }
 
 extension Locked {
     /// Takes the optional value out, leaving nil.
@@ -105,14 +140,20 @@ struct Log: Sendable {
         write(.error, message, error)
     }
 
-    func debug(_ message: @autoclosure () -> String) {
-        write(.debug, message, nil)
+    func debug(_ message: @autoclosure () -> String, _ error: Error? = nil) {
+        write(.debug, message, error)
     }
 
     private func write(_ messageLevel: LogLevel, _ message: () -> String, _ error: Error?) {
         guard messageLevel <= level else { return }
-        let text = error.map { "Kirora: \(message()): \($0)" } ?? "Kirora: \(message())"
-        os_log("%{public}@", log: Self.osLog, type: messageLevel == .error ? .error : .debug, text)
+        let type: OSLogType = messageLevel == .error ? .error : .debug
+        // The SDK's own words are public. An error's details can hold a URL or the app's
+        // own error text, so they're private: shown while debugging, redacted on devices.
+        if let error {
+            os_log("Kirora: %{public}@: %{private}@", log: Self.osLog, type: type, message(), String(describing: error))
+        } else {
+            os_log("Kirora: %{public}@", log: Self.osLog, type: type, message())
+        }
     }
 }
 
@@ -181,7 +222,6 @@ func askWithFallback<Value: Sendable>(
     if answered.current { timer.take()?.cancel() }
 }
 
-/// Opened once; until then, callers wait for it, each up to its own limit.
 /// Runs operations one at a time, each after the one before it has finished (or failed).
 final class InTurn: @unchecked Sendable {
     private let last = Locked<Task<Void, Never>?>(nil)
@@ -203,8 +243,11 @@ final class InTurn: @unchecked Sendable {
     func done() async { await last.current?.value }
 }
 
+/// Opened once; until then, callers wait for it, each up to its own limit.
 final class Gate: @unchecked Sendable {
     private let state = Locked<(open: Bool, waiting: [UUID: CheckedContinuation<Void, Never>])>((false, [:]))
+
+    var isOpen: Bool { state.current.open }
 
     /// Lets every waiter go, and any later one through at once.
     func open() {

@@ -359,15 +359,7 @@ final class EventQueue: @unchecked Sendable {
     /// The events `data` holds; unreadable entries are skipped rather than losing the whole
     /// queue to them.
     private static func decode(_ data: Data?) -> [StoredEvent] {
-        (data.flatMap { try? JSONDecoder().decode([Lenient].self, from: $0) } ?? []).compactMap(\.value)
-    }
-
-    /// One entry of the stored queue, or nil if it can't be read.
-    private struct Lenient: Decodable {
-        let value: StoredEvent?
-        init(from decoder: Decoder) throws {
-            value = try? StoredEvent(from: decoder)
-        }
+        (data.flatMap { try? JSONDecoder().decode([Lenient<StoredEvent>].self, from: $0) } ?? []).compactMap(\.value)
     }
 }
 

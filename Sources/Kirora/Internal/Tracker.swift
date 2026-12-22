@@ -109,6 +109,9 @@ final class Sessions: @unchecked Sendable {
         var loaded = false
         var current: Stored?
         var writtenAt: Int64 = 0
+        /// Visits ended since launch: by the timeout, or another user's activity. Never
+        /// by a change of tracking consent (`end()`).
+        var ended = 0
     }
 
     private static let writeEvery: Int64 = 60_000
@@ -127,7 +130,11 @@ final class Sessions: @unchecked Sendable {
     func touch(owner: String?) -> (sessionId: String, started: Bool, visitOwner: String?) {
         state.withLock { state in
             var live = liveSessionId(&state)
-            if live != nil, let owner, let current = state.current?.owner, current != owner { live = nil }
+            if live == nil, state.current != nil { state.ended += 1 }
+            if live != nil, let owner, let current = state.current?.owner, current != owner {
+                live = nil
+                state.ended += 1
+            }
             let sessionId = live ?? newId()
             let keptOwner = owner ?? (live == nil ? nil : state.current?.owner)
             record(sessionId, owner: keptOwner, &state, writeNow: live == nil || keptOwner != state.current?.owner)
@@ -148,6 +155,16 @@ final class Sessions: @unchecked Sendable {
     /// The current visit's id, if one is live; neither starts nor extends one.
     var currentId: String? { state.withLock { liveSessionId(&$0) } }
 
+    /// Which visit this is since launch, for what's shown once a visit (format 15.2). It
+    /// moves on at the timeout, even before the next activity, and when another user's
+    /// activity begins one; not when tracking consent starts or ends a session.
+    var visitNumber: Int {
+        state.withLock { state in
+            let timedOut = liveSessionId(&state) == nil && state.current != nil
+            return state.ended + (timedOut ? 1 : 0)
+        }
+    }
+
     /// Ends the visit; with an `owner`, only if it's theirs, as they sign out (one begun
     /// since, by nobody, goes on, and becomes the next user's).
     func end(ifOwnedBy owner: String? = nil) {
@@ -156,7 +173,7 @@ final class Sessions: @unchecked Sendable {
                 _ = liveSessionId(&state)
                 guard state.current?.owner == owner else { return }
             }
-            state = State(loaded: true)
+            state = State(loaded: true, ended: state.ended)
             store.set(nil, for: StorageKeys.session)
         }
     }
@@ -198,6 +215,8 @@ final class Tracker: @unchecked Sendable {
 
     /// The current visit's id, if one is live.
     var currentSessionId: String? { sessions.currentId }
+    /// Which visit this is since launch (``Sessions/visitNumber``).
+    var visitNumber: Int { sessions.visitNumber }
     private let deviceId: DeviceId
     private let deviceInfo: DeviceInfo
     private let trackSessions: Bool

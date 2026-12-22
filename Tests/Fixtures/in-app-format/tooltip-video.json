@@ -1,0 +1,52 @@
+{
+  "format": "1.0",
+  "messageId": "video-tour-copy-1",
+  "dispatchId": "video-tour",
+  "revision": 1,
+  "priority": 3,
+  "expiresAt": "2026-12-31T00:00:00Z",
+  "language": "en",
+  "direction": "ltr",
+  "display": {
+    "mode": "tooltip",
+    "elementId": "export_button",
+    "position": "auto",
+    "scrollPercent": 50
+  },
+  "theme": {
+    "colors": {
+      "background": { "light": "#FFFFFF", "dark": "#1C1C1E" },
+      "text": { "light": "#111111", "dark": "#F2F2F2" },
+      "accent": { "light": "#2950D9", "dark": "#7C9BFF" },
+      "buttonText": { "light": "#FFFFFF", "dark": "#0B0B0B" }
+    }
+  },
+  "steps": [
+    {
+      "id": "tour",
+      "root": {
+        "type": "column",
+        "gap": 8,
+        "padding": [12, 16, 12, 16],
+        "children": [
+          {
+            "type": "video",
+            "id": "tour-video",
+            "src": "https://cdn.example.com/tour.mp4",
+            "poster": "https://cdn.example.com/tour.jpg",
+            "label": "How to export a report",
+            "width": 1280,
+            "height": 720
+          },
+          { "type": "divider" },
+          {
+            "type": "button",
+            "id": "got-it",
+            "text": "Got it",
+            "actions": [{ "type": "dismiss" }]
+          }
+        ]
+      }
+    }
+  ]
+}

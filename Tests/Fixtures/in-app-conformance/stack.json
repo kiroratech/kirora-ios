@@ -1,0 +1,90 @@
+[
+  {
+    "case": "required",
+    "component": {
+      "type": "stack",
+      "children": [
+        {
+          "type": "image",
+          "src": "https://cdn.example.com/bg.png",
+          "width": 800,
+          "height": 400,
+          "decorative": true
+        }
+      ]
+    }
+  },
+  {
+    "case": "every-property",
+    "component": {
+      "type": "stack",
+      "align": "bottomStart",
+      "padding": 12,
+      "backgroundColor": "background",
+      "borderColor": "text",
+      "borderRadius": 12,
+      "children": [
+        {
+          "type": "image",
+          "src": "https://cdn.example.com/bg.png",
+          "width": 800,
+          "height": 400,
+          "decorative": true
+        },
+        {
+          "type": "text",
+          "variant": "heading",
+          "text": "On top"
+        }
+      ]
+    }
+  },
+  {
+    "case": "variant-centre",
+    "component": {
+      "type": "stack",
+      "align": "center",
+      "children": [
+        {
+          "type": "image",
+          "src": "https://cdn.example.com/bg.png",
+          "width": 800,
+          "height": 400,
+          "decorative": true
+        },
+        {
+          "type": "text",
+          "text": "Centred"
+        }
+      ]
+    }
+  },
+  {
+    "case": "variant-gradient",
+    "component": {
+      "type": "stack",
+      "backgroundGradient": {
+        "type": "linear",
+        "angle": 135,
+        "stops": [
+          {
+            "color": "accent",
+            "at": 0
+          },
+          {
+            "color": "#1E3A8A",
+            "at": 100
+          }
+        ]
+      },
+      "children": [
+        {
+          "type": "text",
+          "id": "on-gradient",
+          "text": "New this week",
+          "textColor": "buttonText"
+        }
+      ]
+    }
+  }
+]

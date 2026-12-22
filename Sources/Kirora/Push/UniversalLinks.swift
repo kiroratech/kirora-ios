@@ -6,6 +6,18 @@ import Foundation
 let universalLinkHosts: [String] =
     Bundle.main.object(forInfoDictionaryKey: "KiroraUniversalLinkHosts") as? [String] ?? []
 
+/// The URL schemes the app itself opens, from its Info.plist's `CFBundleURLTypes`.
+let ownURLSchemes: [String] = {
+    let types = Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]] ?? []
+    return types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
+}()
+
+/// Whether `url` has one of `schemes`, whatever its case.
+func hasScheme(_ url: URL, in schemes: [String]) -> Bool {
+    guard let scheme = url.scheme?.lowercased() else { return false }
+    return schemes.contains { $0.lowercased() == scheme }
+}
+
 /// Whether a push's link is one of the app's own universal links, to be handed to the app
 /// delegate as iOS would, rather than opened. Only for hosts the app lists: a delegate's
 /// answer doesn't say. Flutter's and React Native's say they handled any web link.

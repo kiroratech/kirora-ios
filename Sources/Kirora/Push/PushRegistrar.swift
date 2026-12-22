@@ -514,7 +514,7 @@ final class PushRegistrar: @unchecked Sendable {
             log.debug("Detaching with the device's secret: Kirora refused the user's token")
             cleanups.withLock { _ in cleanup.user = nil }
             await attemptInTurn(cleanup, deadline: deadline)
-        } catch let error as KiroraApiError where !error.isRetryable {
+        } catch let error as KiroraApiError where !error.mayPass {
             // Refused for good (e.g. the token, with no fresh one to be had). Kirora may
             // still have the device, so its record, and id, are kept.
             log.error("Couldn't detach this device from the user's pushes", error)

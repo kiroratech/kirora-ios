@@ -43,6 +43,8 @@ struct FakeAnswer: Sendable {
     var offline = false
     /// Answers after this many seconds, as a slow network would.
     var delay: Double = 0
+    /// A stream's body is cut off before it ends.
+    var cutOff = false
 
     static func ok(_ data: JSONValue? = nil) -> FakeAnswer {
         FakeAnswer(status: 200, body: data.map { .object(["data": $0]) })
@@ -70,7 +72,7 @@ struct FakeAnswer: Sendable {
 
 /// Kirora's `/client/v1`, faked: records every call and answers as scripted, by default as
 /// Kirora would for a healthy workspace with one iOS push app.
-final class FakeKirora: HTTPTransport, @unchecked Sendable {
+final class FakeKirora: HTTPTransport, StreamTransport, @unchecked Sendable {
     static let pushAppId = "7f1c9c2e-6a0b-4d3c-9a43-2d1f0f6f1e11"
 
     private let state = Locked<(requests: [SentRequest], handler: (@Sendable (SentRequest) -> FakeAnswer?)?)>(([], nil))
@@ -91,14 +93,25 @@ final class FakeKirora: HTTPTransport, @unchecked Sendable {
         batches.filter { subjectOf($0.token ?? "") == subject }.flatMap(\.eventNames)
     }
 
+    private let openStreams = Locked<[FakeStream]>([])
+    /// Every in-app stream opened, oldest first.
+    var streams: [FakeStream] { openStreams.current }
+
+    /// The stream opened after `count` others, once it's open.
+    func stream(_ index: Int, within seconds: Double = 2) async -> FakeStream? {
+        _ = await eventually(seconds) { self.streams.count > index }
+        let streams = self.streams
+        return streams.count > index ? streams[index] : nil
+    }
+
     /// Answers calls `handler` returns an answer for; the rest as by default.
     func answer(_ handler: @escaping @Sendable (SentRequest) -> FakeAnswer?) {
         state.withLock { $0.handler = handler }
     }
 
-    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let url = request.url!
-        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)!
+    /// Records `request`, and answers the handler's answer for it, if it has one.
+    private func record(_ request: URLRequest) -> (SentRequest, FakeAnswer?) {
+        let components = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
         var query: [String: String] = [:]
         for item in components.queryItems ?? [] { query[item.name] = item.value }
         let body = request.httpBody.flatMap { try? JSONDecoder().decode(JSONValue.self, from: $0) }
@@ -110,12 +123,34 @@ final class FakeKirora: HTTPTransport, @unchecked Sendable {
             state.requests.append(sent)
             return state.handler
         }
-        let answer = handler?(sent) ?? Self.defaultAnswer(sent)
+        return (sent, handler?(sent))
+    }
+
+    func open(_ request: URLRequest) async throws -> (HTTPURLResponse, AsyncThrowingStream<Data, Error>) {
+        let url = request.url!
+        let (sent, answer) = record(request)
+        let (stream, continuation) = AsyncThrowingStream<Data, Error>.makeStream()
+        if let answer {
+            if answer.delay > 0 { try await Task.sleep(nanoseconds: UInt64(answer.delay * 1_000_000_000)) }
+            if answer.offline { throw URLError(.notConnectedToInternet) }
+            let response = HTTPURLResponse(url: url, statusCode: answer.status, httpVersion: "HTTP/1.1", headerFields: answer.headers)!
+            if let body = answer.body { continuation.yield(try JSONEncoder().encode(body)) }
+            continuation.finish(throwing: answer.cutOff ? URLError(.networkConnectionLost) : nil)
+            return (response, stream)
+        }
+        openStreams.withLock { $0.append(FakeStream(request: sent, continuation: continuation)) }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "text/event-stream"])!
+        return (response, stream)
+    }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let (sent, scripted) = record(request)
+        let answer = scripted ?? Self.defaultAnswer(sent)
         if answer.delay > 0 { try await Task.sleep(nanoseconds: UInt64(answer.delay * 1_000_000_000)) }
         completed.withLock { $0.append(sent) }
         if answer.offline { throw URLError(.notConnectedToInternet) }
         let data = try answer.body.map { try JSONEncoder().encode($0) } ?? Data()
-        let response = HTTPURLResponse(url: url, statusCode: answer.status, httpVersion: "HTTP/1.1", headerFields: answer.headers)!
+        let response = HTTPURLResponse(url: request.url!, statusCode: answer.status, httpVersion: "HTTP/1.1", headerFields: answer.headers)!
         return (data, response)
     }
 
@@ -131,12 +166,54 @@ final class FakeKirora: HTTPTransport, @unchecked Sendable {
                 "pushAppId": .string(pushAppId), "name": .string("iOS"),
                 "targetKind": .string("apns_token"), "vapidPublicKey": .null,
             ]))
+        case ("POST", "/client/v1/in-app/reports"):
+            let ids = (request.body?["reports"].flatMap { value -> [JSONValue]? in
+                if case .array(let reports) = value { return reports }
+                return nil
+            } ?? []).compactMap { $0["reportId"] }
+            return .ok(.object(["reportIds": .array(ids)]))
+        case ("POST", _) where request.path.hasPrefix("/client/v1/in-app/messages/") && request.path.hasSuffix("/confirm"):
+            return .ok(.object(["decision": .string("show"), "serverTime": .string("2027-01-01T00:00:00.000Z")]))
         case ("PUT", _) where request.path.hasPrefix("/client/v1/devices/"):
             return FakeAnswer(status: 201, body: .object(["data": .object(["lastSeenAt": .string("2026-11-13T10:00:00.000Z")])]))
         default:
             return .noContent
         }
     }
+}
+
+/// A server-sent event stream the test writes to, as Kirora's in-app stream.
+final class FakeStream: @unchecked Sendable {
+    let request: SentRequest
+    private let continuation: AsyncThrowingStream<Data, Error>.Continuation
+    private let endedFlag = Locked(false)
+    /// The SDK stopped reading it (closed, cancelled or gone quiet).
+    var ended: Bool { endedFlag.current }
+
+    init(request: SentRequest, continuation: AsyncThrowingStream<Data, Error>.Continuation) {
+        self.request = request
+        self.continuation = continuation
+        continuation.onTermination = { [endedFlag] _ in endedFlag.withLock { $0 = true } }
+    }
+
+    /// Sends one event, in as many chunks as `chunks` (to test reading across them).
+    func send(_ name: String, _ data: JSONValue, chunks: Int = 1) {
+        let json = String(decoding: try! JSONEncoder().encode(data), as: UTF8.self)
+        write("event: \(name)\ndata: \(json)\n\n", chunks: chunks)
+    }
+
+    func write(_ text: String, chunks: Int = 1) {
+        let bytes = Array(text.utf8)
+        let size = max(1, (bytes.count + chunks - 1) / chunks)
+        stride(from: 0, to: bytes.count, by: size).forEach {
+            continuation.yield(Data(bytes[$0..<min($0 + size, bytes.count)]))
+        }
+    }
+
+    func ping() { write(": ping\n\n") }
+
+    /// Kirora closes the stream.
+    func close() { continuation.finish() }
 }
 
 /// The app's lifecycle, driven by the test.
@@ -213,6 +290,10 @@ final class TestApp: @unchecked Sendable {
         locale: { "en-GB" }, timezone: { "Africa/Lagos" }
     )
     var timing = DeliveryTiming(flushAtEvents: 20, flushInterval: 0.05, maxRetryDelay: 0.2)
+    /// Draws in-app messages: with one, the client keeps an in-app stream.
+    var inAppPresenter: FakePresenter?
+    let inAppScene = InAppScene()
+    var inAppTiming = InAppTiming(quiet: 2, reconnect: 0.05, retry: 0.05, maxRetry: 0.2, confirmTimeout: 1, putBackWait: 0.05)
     var logoutWait: Double = 5
 
     init() {
@@ -247,7 +328,8 @@ final class TestApp: @unchecked Sendable {
         trackAppLifecycle: Bool = false,
         tokenTimeout: Double = 30,
         apiUrl: String = "https://api.test.kirora.io",
-        beforeSend: (@Sendable (BeforeSendEvent) throws -> BeforeSendEvent?)? = nil
+        beforeSend: (@Sendable (BeforeSendEvent) throws -> BeforeSendEvent?)? = nil,
+        options configure: (inout KiroraOptions) -> Void = { _ in }
     ) -> Kirora {
         kirora.current?.destroy()
         let clock = self.clock
@@ -261,29 +343,33 @@ final class TestApp: @unchecked Sendable {
             timing: timing, tokenTimeout: tokenTimeout, now: { clock.now }, installPushIntegration: { _ in }
         )
         environment.logoutWait = logoutWait
-        let client = Kirora(
-            options: KiroraOptions(
-                clientKey: clientKey, fetchUserToken: fetchUserToken,
-                onAuthenticationFailed: onAuthenticationFailed, push: push,
-                requireTrackingConsent: requireTrackingConsent, trackSessions: trackSessions,
-                trackAppLifecycle: trackAppLifecycle, logLevel: .none, apiUrl: apiUrl,
-                beforeSend: beforeSend
-            ),
-            environment: environment
+        environment.streams = server
+        environment.inAppPresenter = inAppPresenter
+        environment.inAppTiming = inAppTiming
+        environment.inAppScene = inAppScene
+        environment.inAppFiles = KiroraEnvironment.inAppFiles(in: directory, onError: { _ in })
+        var options = KiroraOptions(
+            clientKey: clientKey, fetchUserToken: fetchUserToken,
+            onAuthenticationFailed: onAuthenticationFailed, push: push,
+            requireTrackingConsent: requireTrackingConsent, trackSessions: trackSessions,
+            trackAppLifecycle: trackAppLifecycle, logLevel: .none, apiUrl: apiUrl,
+            beforeSend: beforeSend
         )
+        configure(&options)
+        let client = Kirora(options: options, environment: environment)
         kirora.withLock { $0 = client }
         return client
     }
 }
 
 /// Waits up to `seconds` for `condition`, for work the SDK does in the background.
-func eventually(_ seconds: Double = 2, _ condition: () -> Bool) async -> Bool {
+func eventually(_ seconds: Double = 10, _ condition: () async -> Bool) async -> Bool {
     let deadline = Date().addingTimeInterval(seconds)
     while Date() < deadline {
-        if condition() { return true }
+        if await condition() { return true }
         await sleep(seconds: 0.01)
     }
-    return condition()
+    return await condition()
 }
 
 /// Lets background work that should *not* happen have its chance to.
@@ -303,3 +389,90 @@ let recordedEvent: JSONValue = .object([
     "occurredAt": .string("2026-11-17T00:00:00.000Z"),
     "expiresAt": .string("2027-11-17T00:00:00.000Z"),
 ])
+
+/// Draws nothing: notes what it was asked to show, and closes each as the test says.
+final class FakePresenter: InAppPresenter, @unchecked Sendable {
+    private let state = Locked<(shown: [InAppMessage], open: [String: CheckedContinuation<InAppPresentation, Never>], removed: [String])>(([], [:], []))
+    private let showings = Locked<[String: InAppShowing]>([:])
+
+    var shown: [InAppMessage] { state.current.shown }
+    var shownIds: [String] { shown.map(\.messageId) }
+    var removed: [String] { state.current.removed }
+    var onScreen: [String] { Array(state.current.open.keys) }
+    func showing(_ messageId: String) -> InAppShowing? { showings.current[messageId] }
+
+    func present(_ message: InAppMessage, _ showing: InAppShowing) async -> InAppPresentation {
+        showings.withLock { $0[message.messageId] = showing }
+        return await withCheckedContinuation { continuation in
+            state.withLock { state in
+                state.shown.append(message)
+                state.open[message.messageId] = continuation
+            }
+        }
+    }
+
+    func remove(_ messageId: String, _ how: InAppPresentation) async {
+        state.withLock { state in
+            state.removed.append(messageId)
+            return state.open.removeValue(forKey: messageId)
+        }?.resume(returning: how)
+    }
+
+    /// Reports as the message on screen would.
+    func report(_ messageId: String, _ type: InAppReport.Kind, revision: Int = 1, ownEntry: Bool = false, componentId: String? = nil) {
+        var report = NewInAppReport(messageId: messageId, revision: revision, type: type, displayId: "d1")
+        report.ownEntry = ownEntry
+        report.componentId = componentId
+        if type == .answered { report.stepId = "s1" }
+        if type == .answered || type == .completed { report.answers = ["q": .string("yes")] }
+        showings.current[messageId]?.report(report)
+    }
+
+    let inboxOpened = Locked(0)
+    func openInbox(_ client: Kirora) async { inboxOpened.withLock { $0 += 1 } }
+    func closeInbox() async { inboxOpened.withLock { $0 = max(0, $0 - 1) } }
+
+    /// The message on screen leaves it.
+    func end(_ messageId: String, _ how: InAppPresentation = .closed) {
+        state.withLock { $0.open.removeValue(forKey: messageId) }?.resume(returning: how)
+    }
+}
+
+/// An on-screen delivery (format 4.2) with what the SDK reads before drawing it.
+func inAppDelivery(
+    _ messageId: String, revision: Int = 1, dispatchId: String = "campaign_1", priority: Int = 200_000_000_000,
+    mode: String = "modal", position: String? = nil, expiresAt: String = "2027-02-01T00:00:00.000Z",
+    display extra: [String: JSONValue] = [:], root: JSONValue? = nil, fields: [String: JSONValue] = [:]
+) -> JSONValue {
+    var display: [String: JSONValue] = ["mode": .string(mode)]
+    if let position { display["position"] = .string(position) } else if mode == "banner" { display["position"] = .string("top") }
+    if mode == "inline" { display["placementId"] = .string("home") }
+    if mode == "tooltip" { display["elementId"] = .string("save") }
+    display.merge(extra) { $1 }
+    var delivery: [String: JSONValue] = [
+        "format": .string("1.0"), "messageId": .string(messageId), "dispatchId": .string(dispatchId),
+        "revision": .int(Int64(revision)), "priority": .int(Int64(priority)), "expiresAt": .string(expiresAt),
+        "language": .string("en"), "direction": .string("ltr"),
+        "display": .object(display),
+        "theme": testTheme,
+        "steps": .array([.object(["id": .string("s1"), "root": root ?? .object(["type": .string("text"), "id": .string("t"), "text": .string("Hi")])])]),
+    ]
+    delivery.merge(fields) { $1 }
+    return .object(delivery)
+}
+
+/// A theme with the colours every message needs.
+let testTheme: JSONValue = .object(["colors": .object([
+    "background": .object(["light": .string("#FFFFFF"), "dark": .string("#111111")]),
+    "text": .object(["light": .string("#111111"), "dark": .string("#FFFFFF")]),
+    "accent": .object(["light": .string("#3355FF"), "dark": .string("#88AAFF")]),
+    "buttonText": .object(["light": .string("#FFFFFF"), "dark": .string("#000000")]),
+])])
+
+/// `connected`, as Kirora sends it first on every stream.
+func connectedEvent(streamId: String = "stream_1", unchanged: Bool = false, unreadCount: Int = 0, serverTime: String = "2027-01-01T00:00:00.000Z") -> JSONValue {
+    .object([
+        "streamId": .string(streamId), "serverTime": .string(serverTime), "unchanged": .bool(unchanged),
+        "unreadCount": .int(Int64(unreadCount)),
+    ])
+}
