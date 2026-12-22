@@ -15,6 +15,8 @@ final class InAppTooltipPlacer {
     private var placedFor: Placing?
     /// The step showing, whose element it's beside.
     private let stepId: () -> String
+    /// The step showing isn't drawn yet: it waits for its element, which may be scrolling in.
+    var waiting: () -> Bool = { false }
     /// It moved, or was hidden or shown again.
     var onMove: () -> Void = {}
     /// Its element left the screen for good: removed, or on a screen that's gone.
@@ -53,7 +55,7 @@ final class InAppTooltipPlacer {
     private func follow() {
         guard let host, let window = host.window else { return }
         guard let element = InAppElements.attached(message.elementId(on: stepId()) ?? "") else { return onElementGone() }
-        let shows = InAppElements.onScreen(element)
+        let shows = InAppElements.onScreen(element) && !waiting()
         if shows == isHidden {
             isHidden = !shows
             frame.card.isHidden = isHidden

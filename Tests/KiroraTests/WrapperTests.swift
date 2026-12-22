@@ -232,6 +232,13 @@ struct WrapperCallbackTests {
         #expect(Date().timeIntervalSince(started) < 5)
     }
 
+    @Test func aDetachedWrapperIsNotAskedToScroll() {
+        KiroraWrapper.setElementScroller { _ in true }
+        #expect(wrapperCallbacks.current.scrollToElement != nil)
+        KiroraWrapper.wrapperDetached()
+        #expect(wrapperCallbacks.current.scrollToElement == nil)
+    }
+
     @Test func aForegroundAnswerDefaultsToShowing() async {
         defer { KiroraWrapper.setForegroundPresentationHandler(nil) }
         #expect(await wrapperShowsInForeground(["kirora": "true"]))

@@ -10,6 +10,8 @@ protocol InAppPresenter: Sendable {
     /// sent, when it was recalled; `putBack`, reporting nothing, when the user signed out. Its
     /// `present` then returns.
     func remove(_ messageId: String, _ how: InAppPresentation) async
+    /// Scrolls to the element a tour goes on from, if it isn't on screen.
+    func bringIntoView(_ elementId: String) async
     /// Opens the SDK's inbox panel for `client`, or closes it.
     func openInbox(_ client: Kirora) async
     func closeInbox() async

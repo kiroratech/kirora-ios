@@ -77,6 +77,9 @@
   keeping the answers, as the message's own back button does; on the first step, it
   closes the message.
 - `addInAppListener(_:)` hears messages shown, clicked, dismissed and failed.
+- For the React Native and Flutter SDKs: links in messages and the inbox reach the app's
+  JavaScript or Dart link handler, an inline message's height can be followed, and a tour
+  can scroll to a Flutter widget.
 - CocoaPods: `Kirora` now links WebKit, AVFoundation, StoreKit and SwiftUI, which iOS
   provides.
 - `logout()` takes the user's messages off screen and closes the inbox first, before it

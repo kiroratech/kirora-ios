@@ -63,7 +63,8 @@ final class InAppScene: Sendable {
         let changed = state.withLock { state -> Bool in
             guard (state.placements[placementId] ?? 0) != count else { return false }
             state.placements[placementId] = count > 0 ? count : nil
-            if count > 0, !state.placementsSeen.contains(placementId), state.placementsSeen.count < 200 {
+            // Only an id Kirora takes: it would refuse the whole Connect for one it doesn't.
+            if count > 0, isFormatId(placementId), !state.placementsSeen.contains(placementId), state.placementsSeen.count < 200 {
                 state.placementsSeen.append(placementId)
             }
             return true

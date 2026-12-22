@@ -66,6 +66,7 @@ class InAppQuestionView: UIView {
         problemHolder.addArrangedSubview(problemIcon)
         problemHolder.addArrangedSubview(problem)
         problemHolder.isLayoutMarginsRelativeArrangement = true
+        problemHolder.insetsLayoutMarginsFromSafeArea = false
         problemHolder.isHidden = true
     }
 

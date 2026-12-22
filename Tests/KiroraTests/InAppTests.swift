@@ -910,6 +910,14 @@ struct InAppShowingTests {
         #expect(await eventually { app.server.requests("PUT", "/client/v1/in-app/sdk-details").last?.body?["placements"] == .array([.string("home")]) })
     }
 
+    /// Kirora refuses the whole Connect for an id it doesn't take.
+    @Test func aPlacementIdKiroraWouldRefuseIsNeverSent() async throws {
+        let (app, _) = withPresenter()
+        for id in ["", "home banner", "caf\u{e9}", String(repeating: "a", count: 65), "home"] { app.inAppScene.setPlacement(id, count: 1) }
+        let (_, stream) = try await signedIn(app)
+        #expect(stream.request.body?["sdk"]?["placements"] == .array([.string("home")]))
+    }
+
     @Test func showsACampaignOnDemand() async throws {
         let (app, presenter) = withPresenter()
         app.server.answer { request in
@@ -2617,6 +2625,29 @@ struct InAppShowingTests {
         presenter.showing("t1")?.keep(InAppResume(path: ["s1"], displayId: "d1", locked: 0, completed: false, entries: [:]))
         app.inAppScene.setElements([], reachable: ["save"])
         presenter.end("t1", .putBack)
+        #expect(await eventually { presenter.shown.count == 2 })
+        // Only as it went on.
+        #expect(presenter.scrolledTo.current == ["save"])
+    }
+
+    /// A wrapper's scroll takes a while: the app may pause, or move to another screen.
+    @Test func aTourIsNotShownIfTheAppPausedWhileItScrolled() async throws {
+        let (app, presenter) = withPresenter()
+        let (kirora, stream) = try await signedIn(app)
+        app.inAppScene.setElements(["save"])
+        stream.send("delivery", inAppDelivery("t1", mode: "tooltip"))
+        #expect(await eventually { presenter.onScreen == ["t1"] })
+        presenter.whileScrolling.withLock { $0 = {
+            kirora.pauseInApp()
+            await kirora.inApp!.run(.flush)
+        } }
+        presenter.showing("t1")?.keep(InAppResume(path: ["s1"], displayId: "d1", locked: 0, completed: false, entries: [:]))
+        presenter.end("t1", .putBack)
+        #expect(await eventually { !presenter.scrolledTo.current.isEmpty })
+        await settle()
+        #expect(presenter.shown.count == 1)
+        presenter.whileScrolling.withLock { $0 = nil }
+        kirora.resumeInApp()
         #expect(await eventually { presenter.shown.count == 2 })
     }
 

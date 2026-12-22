@@ -595,6 +595,45 @@ struct InAppLinkTests {
         #expect(open("otherapp://orders", taken: true) == .refused)
     }
 
+    /// React Native's or Flutter's handler: asked after the app's own, then the system opens it.
+    @Test func aWrappersHandlerIsAskedBeforeTheSystem() async {
+        let asked = Locked<[String]>([])
+        let note: @Sendable (String) -> Void = { who in asked.withLock { $0.append(who) } }
+        func open(_ link: String, native: Bool = false, own: Bool = false, takes: Bool?) async -> (LinkOpened, Bool) {
+            let wrapper: @Sendable (URL) async -> Bool = { _ in
+                note("wrapper")
+                // No answer: well past the limit.
+                if takes == nil { await sleep(seconds: 60) }
+                return takes ?? true
+            }
+            var hooks = ClientInAppActions.Hooks(
+                linkSchemes: ["exampleapp"], handleDeepLink: { _ in native }, track: { _, _ in },
+                requestPush: { false }, recordMarketingConsent: { _ in }, signedIn: { nil }, log: Log(level: .none)
+            )
+            hooks.wrapperDeepLink = { wrapper }
+            hooks.openSystem = { _ in note("system"); return own }
+            let opened = ClientInAppActions(hooks).open(link)
+            let inApp = await opened.isInApp
+            return (opened, inApp)
+        }
+        func check(_ result: (LinkOpened, Bool), inApp: Bool, asks: [String], line: Int = #line) {
+            #expect(result.1 == inApp, "line \(line)")
+            #expect(asked.current == asks, "line \(line)")
+            asked.withLock { $0 = [] }
+        }
+        check(await open("https://example.com", takes: true), inApp: true, asks: ["wrapper"])
+        check(await open("https://example.com", takes: false), inApp: false, asks: ["wrapper", "system"])
+        // One of the app's own, though the handler declined it.
+        check(await open("exampleapp://orders", own: true, takes: false), inApp: true, asks: ["wrapper", "system"])
+        // No answer in 1.5 seconds: opened as if there were no handler.
+        check(await open("https://example.com", takes: nil), inApp: false, asks: ["wrapper", "system"])
+        // The app's native handler took it, or it may not be opened.
+        check(await open("https://example.com", native: true, takes: true), inApp: true, asks: [])
+        let refused = await open("otherapp://orders", takes: true)
+        #expect(refused.0 == .refused)
+        #expect(asked.current.isEmpty)
+    }
+
     @Test func theAppsWindowIsKeyBeforeItsCodeRuns() {
         let order = Locked<[String]>([])
         func note(_ what: String) { order.withLock { $0.append(what) } }

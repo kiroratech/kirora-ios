@@ -667,6 +667,7 @@ struct KiroraEnvironment {
         readDeviceScreen()
         let inAppPresenter: InAppPresenter? = UIKitInAppPresenter()
         let inAppSystem: (inout ClientInAppActions.Hooks) -> Void = { hooks in
+            hooks.wrapperDeepLink = { wrapperCallbacks.current.deepLink }
             hooks.openSystem = { openPushLink($0) }
             hooks.giveBackKey = { giveBackKey(from: InAppWindow.lastKey) }
             hooks.copy = { copyToClipboard($0) }

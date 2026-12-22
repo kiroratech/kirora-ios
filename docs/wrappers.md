@@ -95,7 +95,13 @@ let kirora = Kirora(options: KiroraOptions(
     trackSessions: trackSessions,
     trackAppLifecycle: trackAppLifecycle,
     logLevel: logLevel,
-    apiUrl: apiUrl
+    apiUrl: apiUrl,
+    inApp: inAppOptions,
+    linkSchemes: linkSchemes,
+    allowCustomHtml: allowCustomHtml,
+    // Only when the app has one: with it set, every app action counts as handled.
+    handleInAppAction: hasInAppActionHandler ? { action in emit("kirora.inAppAction", action) } : nil,
+    inboxTheme: inboxTheme
 ))
 
 // 4. Callbacks the app answers, if it set them.
@@ -145,6 +151,32 @@ gave none) is a failed fetch, as `fail` is.
   wrapper's deep-link handler.
 - **Methods.** Every method and option in the public interface is there to forward; nothing
   is reimplemented.
+
+## In-app messages and the inbox
+
+- **Links** in messages and the inbox go to the handler of `setDeepLinkHandler`, as a push's
+  do: after a native `handleDeepLink`, and for 1.5 seconds at most. The message goes on to
+  its next action meanwhile. The inbox panel closes only once a link has opened in the app.
+- **Placements.** Where the wrapper's own layout sets the frame of a `KiroraPlacementView`
+  (Yoga, a Flutter platform view), its `onHeightChange` is called with the message's height at
+  the view's width: at once when you set it, each time the height changes, and with 0 when
+  the message leaves.
+  Give the view its width even while its height is 0. A message is drawn in a view with no
+  height, but doesn't count as displayed there.
+- **Placement ids** are 1 to 64 letters, digits, hyphens and underscores. No message can
+  use any other id, and the SDK doesn't report one to Kirora.
+- **Tooltips** point at a `UIView` with a `kiroraElementId`; clear it when a view is reused.
+  A wrapper whose elements aren't views (Flutter) puts an empty one over each, with
+  interaction off and its alpha left at 1, keeps its frame up to date, hides it
+  (`isHidden`) while the element can't be seen, and removes it with the element.
+- **Scrolling to an element.** The SDK scrolls any `UIScrollView` itself. For the rest, set
+  `KiroraWrapper.setElementScroller`: it's asked when a tour moves on to an element that
+  isn't on screen. Move and show the marker before answering; the SDK looks at the marker,
+  not the answer, and waits 1.5 seconds at most. If the marker still isn't on screen, you
+  aren't asked for it again on that screen until it has been seen.
+- **Replacing the client.** Call `destroy()` on the old client before making a new one: its
+  message and the inbox panel leave the screen. Placements, the inbox button and the inbox
+  list already on screen go over to the new client; listeners don't, so add them again.
 
 ## `beforeSend`
 

@@ -1027,20 +1027,31 @@ actor InApp {
         return revised
     }
 
+    /// Whether a confirmed message may still show. If not, it waits, and is confirmed again
+    /// when it may.
+    private func mayDraw(_ shown: HeldDelivery, session: Int) -> Bool {
+        // Signed out, destroyed or recalled since it was asked for: never shown.
+        guard session == sessionGeneration, let entry = held[shown.messageId] else { return false }
+        // Gone to the background meanwhile, or paused.
+        guard foreground, !holding else { return false }
+        // The app may have moved to a screen it doesn't show on.
+        return shown.message.fits(step(shown.messageId), on: deps.scene.screen, onDemand: entry.progress.onDemand)
+            && anchorPresent(shown.messageId)
+    }
+
     /// Draws a confirmed message, and does what its leaving the screen says.
     private func draw(_ shown: HeldDelivery, session: Int, user: SignedInUser) async {
-        // Signed out, destroyed or recalled since it was asked for: never shown.
-        guard session == sessionGeneration, held[shown.messageId] != nil else { return }
-        // Gone to the background meanwhile, or paused: shown when it may be, confirmed
-        // again then.
-        guard foreground, !holding else { return }
+        guard mayDraw(shown, session: session) else { return }
         let messageId = shown.messageId
         let message = shown.message
+        // A tour going on from where it was left first scrolls to its element. That can take
+        // a while, so everything is checked again.
+        if message.display.mode == .tooltip, resumes[messageId] != nil, let elementId = message.elementId(on: step(messageId)) {
+            await deps.presenter.bringIntoView(elementId)
+            guard mayDraw(shown, session: session) else { return }
+        }
         let visit = currentVisit()
-        // The app may have moved to a screen it doesn't show on while Kirora answered: it
-        // waits, and is confirmed again when it may show.
         let asked = held[messageId]?.progress.onDemand ?? false
-        guard message.fits(step(messageId), on: deps.scene.screen, onDemand: asked), anchorPresent(messageId) else { return }
         let once = message.display.mode.displayedOncePerVisit
         let kept = Locked<InAppResume?>(nil)
         let showing = InAppShowing(
@@ -1358,7 +1369,7 @@ actor InApp {
         clicked.componentId = button.map { $0 == 0 ? "primary" : "secondary" }
         report(clicked, dispatchId: entry.dispatchId)
         let actions = deps.actions
-        return await MainActor.run { actions.open(url) } == .inApp
+        return await actions.open(url).isInApp
     }
 
     /// The inbox changed: saved, and told to the app.

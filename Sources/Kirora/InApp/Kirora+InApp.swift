@@ -515,7 +515,9 @@ final class ClientInAppActions: InAppActions {
         /// Who is signed in now: consent is recorded only for whoever was when it was asked.
         var signedIn: @Sendable () -> SignedInUser?
         var log: Log
-        /// Opens a link `handleDeepLink` didn't take, with the system in the app. Answers
+        /// The wrapper's link handler, if it has one now: asked after `handleDeepLink`.
+        var wrapperDeepLink: @Sendable () -> (@Sendable (URL) async -> Bool)? = { nil }
+        /// Opens a link no handler took; in the app, the system opens it. Answers
         /// whether it's one of the app's own, rather than the browser's or another app's.
         var openSystem: @MainActor @Sendable (URL) -> Bool = { _ in false }
         var copy: @MainActor @Sendable (String) -> Void = { _ in }
@@ -538,7 +540,12 @@ final class ClientInAppActions: InAppActions {
         }
         hooks.giveBackKey()
         if hooks.handleDeepLink?(url) == true { return .inApp }
-        return hooks.openSystem(url) ? .inApp : .elsewhere
+        let openSystem = hooks.openSystem
+        guard let wrapper = hooks.wrapperDeepLink() else { return openSystem(url) ? .inApp : .elsewhere }
+        return .asking(Task { @MainActor in
+            if await wrapperOpenedLink(url, askedOf: wrapper) { return true }
+            return openSystem(url)
+        })
     }
 
     func track(_ name: String, _ properties: [String: JSONValue]) {

@@ -17,6 +17,8 @@ final class UIKitInAppPresenter: InAppPresenter {
         await MainActor.run { InAppMessageController.onScreen[messageId]?.display.remove(how) }
     }
 
+    func bringIntoView(_ elementId: String) async { await InAppElements.returnTo(elementId) }
+
     func openInbox(_ client: Kirora) async {
         await MainActor.run { InboxPanelWindow.open(client) }
     }
@@ -81,8 +83,6 @@ final class InAppMessageController: NSObject, InAppDrawing {
     private var visibilityTimer: Timer?
     private var observers: [NSObjectProtocol] = []
     private var started = false
-    /// It goes on from where it was left.
-    private let resumed: Bool
     private var stepFill: NSLayoutConstraint?
     /// What VoiceOver had in focus before the message took it.
     private var focusBefore: AnyObject?
@@ -125,7 +125,6 @@ final class InAppMessageController: NSObject, InAppDrawing {
     private init(_ message: InAppMessage, showing: InAppShowing, done: @escaping (InAppPresentation) -> Void) {
         self.message = message
         self.done = done
-        resumed = showing.resume != nil
         style = InAppStyle(theme: message.theme, rightToLeft: message.rightToLeft)
         frame = InAppMessageFrame(message, style: style)
         super.init()
@@ -152,13 +151,7 @@ final class InAppMessageController: NSObject, InAppDrawing {
             host = placement.messageHost
             self.placement = placement
         } else {
-            if mode == .tooltip {
-                let elementId = message.elementId(on: display.stepId) ?? ""
-                guard resumed ? InAppElements.bringIntoView(elementId) : InAppElements.view(elementId) != nil else {
-                    if resumed { InAppElements.couldNotReach(elementId) }
-                    return false
-                }
-            }
+            if mode == .tooltip, InAppElements.view(message.elementId(on: display.stepId) ?? "") == nil { return false }
             guard let window = InAppWindow.overApp() else { return false }
             window.passesTouches = mode == .banner || (mode == .tooltip && message.display.spotlight == nil)
             // A tap elsewhere closes a tooltip, and still does what it does in the app.
@@ -249,6 +242,7 @@ final class InAppMessageController: NSObject, InAppDrawing {
         drawStep(display.stepId)
         if mode == .tooltip, let host {
             let placer = InAppTooltipPlacer(frame, message: message, host: host) { [weak self] in self?.display.stepId ?? "" }
+            placer.waiting = { [weak self] in self?.display.waitingForElement ?? false }
             placer.onMove = { [weak self] in self?.tooltipMoved() }
             placer.onElementGone = { [weak self] in self?.elementGone() }
             self.placer = placer

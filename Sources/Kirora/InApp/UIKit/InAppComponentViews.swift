@@ -183,6 +183,7 @@ final class InAppComponentBuilder {
         let scroll = InAppScrollingRow()
         scroll.showsHorizontalScrollIndicator = false
         scroll.alwaysBounceHorizontal = true
+        scroll.contentInsetAdjustmentBehavior = .never
         scroll.addSubview(stack)
         pinEdges(stack, to: scroll.contentLayoutGuide)
         NSLayoutConstraint.activate([

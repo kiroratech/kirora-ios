@@ -98,6 +98,7 @@ final class InAppMessageFrame {
             let bar = UIStackView(arrangedSubviews: beside ? [close] : [UIView(), close])
             bar.axis = .horizontal
             bar.isLayoutMarginsRelativeArrangement = true
+            bar.insetsLayoutMarginsFromSafeArea = false
             // 4 from the card's edge, 8 on a full screen.
             let inset: CGFloat = mode == .fullscreen ? 8 : 4
             bar.layoutMargins = beside ? UIEdgeInsets(top: 4, left: 4, bottom: 4, right: 4) : UIEdgeInsets(top: inset, left: inset, bottom: 0, right: inset)
@@ -105,6 +106,8 @@ final class InAppMessageFrame {
         }
 
         scroll.alwaysBounceVertical = false
+        // The frame is inside the safe area already, or in the app's page.
+        scroll.contentInsetAdjustmentBehavior = .never
         scroll.keyboardDismissMode = .interactive
         scroll.onLayout = { [weak self] in self?.scrolled() }
         column.addArrangedSubview(scroll)

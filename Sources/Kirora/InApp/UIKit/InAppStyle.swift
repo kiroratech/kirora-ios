@@ -157,6 +157,16 @@ class InAppBoxView: UIView {
     /// continuous corners past that draw a bow tie.
     private var radius: CGFloat = 0
 
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        // Its padding is the message's own. An inline message under the app's bars would
+        // otherwise grow by their height, and be measured again and again.
+        insetsLayoutMarginsFromSafeArea = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
     func apply(_ box: Box, style: InAppStyle, defaultBorder: UIColor? = nil) {
         self.style = style
         backgroundColor = style.color(box.backgroundColor)

@@ -430,6 +430,14 @@ final class FakePresenter: InAppPresenter, @unchecked Sendable {
         showings.current[messageId]?.report(report)
     }
 
+    /// The elements a tour scrolled to as it went on, and what happens while it does.
+    let scrolledTo = Locked<[String]>([])
+    let whileScrolling = Locked<(@Sendable () async -> Void)?>(nil)
+    func bringIntoView(_ elementId: String) async {
+        scrolledTo.withLock { $0.append(elementId) }
+        await whileScrolling.current?()
+    }
+
     let inboxOpened = Locked(0)
     func openInbox(_ client: Kirora) async { inboxOpened.withLock { $0 += 1 } }
     func closeInbox() async { inboxOpened.withLock { $0 = max(0, $0 - 1) } }

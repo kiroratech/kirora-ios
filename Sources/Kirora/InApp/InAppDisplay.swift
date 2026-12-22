@@ -6,8 +6,8 @@ import Foundation
 @MainActor
 protocol InAppActions: AnyObject, Sendable {
     /// Opens `url` if its scheme is allowed (format 17.3): the app's `handleDeepLink`
-    /// first, then the system. Refused when it may not be opened, so the actions after it
-    /// don't run.
+    /// first, then a wrapper's, then the system. Refused when it may not be opened, so the
+    /// actions after it don't run.
     func open(_ url: String) -> LinkOpened
     /// Records an event through the SDK's queue (format 9.5); it never makes a message
     /// ready (format 4.5).
@@ -23,9 +23,19 @@ protocol InAppActions: AnyObject, Sendable {
 }
 
 /// Where a link opened: in the app (taken by `handleDeepLink`, or one of the app's own), or
-/// in the browser or another app.
-enum LinkOpened: Sendable {
+/// in the browser or another app. `asking` while a wrapper's handler decides: the message
+/// goes on meanwhile, and the task answers whether it opened in the app.
+enum LinkOpened: Sendable, Equatable {
     case inApp, elsewhere, refused
+    case asking(Task<Bool, Never>)
+
+    /// Whether it opened in the app, once that's known.
+    var isInApp: Bool {
+        get async {
+            if case .asking(let answer) = self { return await answer.value }
+            return self == .inApp
+        }
+    }
 }
 
 /// What a display draws: UIKit in the app, a fake in tests.

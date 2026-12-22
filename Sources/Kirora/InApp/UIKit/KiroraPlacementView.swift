@@ -13,10 +13,22 @@ public final class KiroraPlacementView: UIView {
             // The message for the old id isn't this one's: it goes back to wait for its
             // own placement, as it does when its view leaves the screen.
             messageHost.subviews.forEach { $0.removeFromSuperview() }
+            messageResized()
             InAppPlacements.left(oldValue, self)
             InAppPlacements.arrived(placementId, self)
         }
     }
+
+    /// Called with the message's height at the view's width: at once when you set this, each
+    /// time the height changes, and with 0 when the message leaves. For a wrapper, whose own
+    /// layout sets the view's frame.
+    @_spi(Wrapper) public var onHeightChange: (@MainActor @Sendable (CGFloat) -> Void)? {
+        didSet {
+            toldHeight = nil
+            tellHeight()
+        }
+    }
+    private var toldHeight: CGFloat?
 
     /// What a message is drawn in.
     let messageHost = UIView()
@@ -64,12 +76,25 @@ public final class KiroraPlacementView: UIView {
             lastHeight = height
             invalidateIntrinsicContentSize()
         }
+        // Measured at the view's own width, whenever there's one to tell.
+        tellHeight(height)
     }
 
     /// Its message became taller or shorter, or left.
     func messageResized() {
         invalidateIntrinsicContentSize()
         setNeedsLayout()
+        // Off screen it isn't laid out again, and still has to say its message left.
+        if messageHost.subviews.isEmpty { tellHeight() }
+    }
+
+    private func tellHeight(_ measured: CGFloat? = nil) {
+        // Without a width of its own yet, a message has no height to tell.
+        guard let onHeightChange, bounds.width > 0 || messageHost.subviews.isEmpty else { return }
+        let height = measured ?? height(at: bounds.width)
+        guard height != toldHeight else { return }
+        toldHeight = height
+        onHeightChange(height)
     }
 }
 
@@ -135,13 +160,15 @@ enum InAppElements {
     /// says it's in the background.
     private static var inBackground = false
 
-    /// Elements scrolling didn't bring into view, until they're on screen: a tour can't go on
-    /// with one, and would otherwise be tried again and again.
-    private static var outOfReach = Set<String>()
+    /// Elements scrolling didn't bring into view, each with the app's screen then: not tried
+    /// again there until they're on screen, or a tour would be, again and again.
+    private static var outOfReach: [String: String] = [:]
+    private static var screen: String { InAppScene.shared.screen ?? "" }
 
-    /// A tour going on from where it was left couldn't show `elementId`.
-    static func couldNotReach(_ elementId: String) {
-        outOfReach.insert(elementId)
+    private static func couldNotReach(_ elementId: String) {
+        // Gone with its screen meanwhile: it can be tried when it's back.
+        guard attached(elementId) != nil else { return }
+        outOfReach[elementId] = screen
         check()
     }
 
@@ -166,25 +193,48 @@ enum InAppElements {
     /// in the background.
     static func check() {
         marked.removeAll { $0.view.value == nil }
-        for element in marked where onScreen(element.view.value) { outOfReach.remove(element.id) }
-        let reachable = marked.filter { canReach($0.view.value) && !outOfReach.contains($0.id) }
+        for element in marked where onScreen(element.view.value) { outOfReach[element.id] = nil }
+        let reachable = marked.filter { canReach($0.view.value) && outOfReach[$0.id] != screen }
         InAppScene.shared.setElements(Set(reachable.filter { onScreen($0.view.value) }.map(\.id)), reachable: Set(reachable.map(\.id)))
         syncTimer()
     }
 
+    /// The elements a wrapper is scrolling to now.
+    private static var scrolling: [String: Task<Void, Never>] = [:]
+
     /// Whether `elementId` is on screen, scrolling to it first if it's out of view, as on the
-    /// web: a tour's next step may be further down.
+    /// web: a tour's next step may be further down. A wrapper is asked once, and scrolls in
+    /// its own time: false until it's done.
     static func bringIntoView(_ elementId: String) -> Bool {
+        guard scrolling[elementId] == nil else { return false }
         if view(elementId) != nil { return true }
         guard let element = marked.last(where: { $0.id == elementId && canReach($0.view.value) })?.view.value else { return false }
         for case let scroll as UIScrollView in sequence(first: element, next: \.superview).dropFirst() {
             scroll.scrollRectToVisible(element.convert(element.bounds, to: scroll), animated: false)
         }
-        return onScreen(element)
+        if onScreen(element) { return true }
+        if let scroller = wrapperCallbacks.current.scrollToElement, outOfReach[elementId] != screen {
+            scrolling[elementId] = Task {
+                _ = try? await withTimeout(seconds: wrapperCallbackTimeout) { await scroller(elementId) }
+                scrolling[elementId] = nil
+                if view(elementId) == nil { couldNotReach(elementId) } else { check() }
+            }
+        }
+        return false
     }
 
-    /// On screen, or in a scroll view that can show it.
+    /// Scrolls to the element a tour goes on from, waiting for a wrapper to. One that still
+    /// isn't on screen is out of reach.
+    static func returnTo(_ elementId: String) async {
+        if bringIntoView(elementId) { return }
+        if let wrapper = scrolling[elementId] { return await wrapper.value }
+        couldNotReach(elementId)
+    }
+
+    /// On screen, or in a scroll view that can show it. A wrapper with a scroller hides the
+    /// marker of an element that's out of view, so one in a window will do.
     private static func canReach(_ view: UIView?) -> Bool {
+        if wrapperCallbacks.current.scrollToElement != nil, view?.window != nil { return true }
         guard let view, let visible = view.visibleFrame else { return false }
         if !visible.isEmpty { return true }
         // The outermost, as one inside another may be scrolled out of view too. In a closed
