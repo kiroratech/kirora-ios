@@ -2233,6 +2233,8 @@ struct InAppShowingTests {
         kirora.setTrackingConsent(false)
         kirora.setTrackingConsent(true)
         add("after", .displayed)
+        // One already on its way as consent was withdrawn still lands, and fails.
+        await settle(0.1)
         let before = reported(app).count
         offline.withLock { $0 = false }
         await reports.flush()

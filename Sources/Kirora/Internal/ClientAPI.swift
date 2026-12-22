@@ -47,9 +47,10 @@ struct URLSessionTransport: HTTPTransport {
                     }
                 }
                 task.withLock { $0 = dataTask }
-                dataTask.resume()
                 // Cancelled before the task existed: the handler below found nothing to cancel.
+                // Checked before it starts, so nothing of it is sent.
                 if Task.isCancelled { dataTask.cancel() }
+                dataTask.resume()
             }
         } onCancel: {
             task.current?.cancel()

@@ -144,6 +144,8 @@ final class FakeKirora: HTTPTransport, StreamTransport, @unchecked Sendable {
     }
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        // As the real one: a cancelled request is never sent.
+        try Task.checkCancellation()
         let (sent, scripted) = record(request)
         let answer = scripted ?? Self.defaultAnswer(sent)
         if answer.delay > 0 { try await Task.sleep(nanoseconds: UInt64(answer.delay * 1_000_000_000)) }
@@ -293,7 +295,7 @@ final class TestApp: @unchecked Sendable {
     /// Draws in-app messages: with one, the client keeps an in-app stream.
     var inAppPresenter: FakePresenter?
     let inAppScene = InAppScene()
-    var inAppTiming = InAppTiming(quiet: 2, reconnect: 0.05, retry: 0.05, maxRetry: 0.2, confirmTimeout: 1, putBackWait: 0.05)
+    var inAppTiming = InAppTiming(quiet: 30, reconnect: 0.05, retry: 0.05, maxRetry: 0.2, confirmTimeout: 1, putBackWait: 0.05)
     var logoutWait: Double = 5
 
     init() {
