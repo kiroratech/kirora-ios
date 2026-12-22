@@ -69,6 +69,8 @@ final class InboxCell: UITableViewCell {
     private let picture = UIImageView()
     private let buttons = InAppFlowView(spacing: 8)
     let optionsButton = InAppButton(type: .custom)
+    /// The unread dot and the options button, level with the middle of the title's first line.
+    private lazy var levelWithTitle = [dot, optionsButton].map { $0.centerYAnchor.constraint(equalTo: titleLabel.firstBaselineAnchor) }
     private lazy var pictureRatio = picture.heightAnchor.constraint(equalTo: picture.widthAnchor, multiplier: 0.5)
     private var onButton: (KiroraInboxMessageButton) -> Void = { _ in }
     private var onOptions: () -> Void = {}
@@ -108,12 +110,12 @@ final class InboxCell: UITableViewCell {
         words.spacing = 4
         words.setCustomSpacing(12, after: bodyLabel)
         words.setCustomSpacing(12, after: picture)
-        // The dot, 7 down, in a column of its own width.
+        // The dot, in a column of its own width.
         let markColumn = UIView()
         dot.translatesAutoresizingMaskIntoConstraints = false
         markColumn.addSubview(dot)
         NSLayoutConstraint.activate([
-            dot.topAnchor.constraint(equalTo: markColumn.topAnchor, constant: 7),
+            dot.topAnchor.constraint(greaterThanOrEqualTo: markColumn.topAnchor),
             dot.leadingAnchor.constraint(equalTo: markColumn.leadingAnchor),
             dot.trailingAnchor.constraint(equalTo: markColumn.trailingAnchor),
             dot.bottomAnchor.constraint(lessThanOrEqualTo: markColumn.bottomAnchor),
@@ -124,9 +126,9 @@ final class InboxCell: UITableViewCell {
         content.alignment = .top
         content.isLayoutMarginsRelativeArrangement = true
         content.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 0)
-        // The options button sits 10 above the title's line, so it's placed by hand.
+        // Room for the options button. It's taller than the title's line, so it's placed over
+        // the row: inside this column, which has no height, it couldn't be tapped.
         let optionsColumn = UIView()
-        optionsColumn.addSubview(optionsButton)
         optionsButton.translatesAutoresizingMaskIntoConstraints = false
         let row = UIStackView(arrangedSubviews: [markColumn, content, optionsColumn])
         row.axis = .horizontal
@@ -134,15 +136,15 @@ final class InboxCell: UITableViewCell {
         row.alignment = .top
         row.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(row)
+        contentView.addSubview(optionsButton)
         NSLayoutConstraint.activate([
             row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 16),
             row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -16),
             row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 12),
             row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -4),
-            optionsButton.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 6),
             optionsColumn.widthAnchor.constraint(equalToConstant: 44),
-            optionsButton.leadingAnchor.constraint(equalTo: optionsColumn.leadingAnchor),
-        ])
+            optionsButton.centerXAnchor.constraint(equalTo: optionsColumn.centerXAnchor),
+        ] + levelWithTitle)
     }
 
     @available(*, unavailable)
@@ -155,6 +157,13 @@ final class InboxCell: UITableViewCell {
         titleLine.axis = large ? .vertical : .horizontal
         titleLine.spacing = large ? 2 : 8
         titleLine.alignment = large ? .leading : .firstBaseline
+    }
+
+    /// Half a capital letter above the baseline, whatever the text size is now.
+    override func layoutSubviews() {
+        let middle = -titleLabel.font.capHeight / 2
+        for constraint in levelWithTitle where constraint.constant != middle { constraint.constant = middle }
+        super.layoutSubviews()
     }
 
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
