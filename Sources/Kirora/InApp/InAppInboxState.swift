@@ -41,12 +41,17 @@ struct InboxState: Sendable, Equatable {
         let edit: Edit
         /// Something newer said otherwise: it changes nothing any more.
         var overruled = false
-        /// Kirora gave a count since: that one stands, whatever this changes.
+        /// Kirora gave a count since that stands once this is answered: a full Connect's,
+        /// until its entries say if this is in it, or for `readAll`, one that came with a read.
         var counted = false
         /// For `readAll`: the entries that came, or were made unread, after it.
         var spared = Set<String>()
 
-        func make(on contents: inout Contents) {
+        /// Whether the count shown leaves this change out. Never for `readAll`: until it's
+        /// answered, only the spared are unread.
+        var leftOutOfShownCount: Bool { counted && edit != .readAll }
+
+        func make(on contents: inout Contents, keepingCount: Bool) {
             guard !overruled else { return }
             var unread = contents.unreadCount
             switch edit {
@@ -64,7 +69,7 @@ struct InboxState: Sendable, Equatable {
                     if spared.contains(messageId) { unread += 1 } else { contents.entries[messageId]?.read = true }
                 }
             }
-            if !counted { contents.unreadCount = max(0, unread) }
+            if !keepingCount { contents.unreadCount = max(0, unread) }
         }
     }
 
@@ -79,6 +84,9 @@ struct InboxState: Sendable, Equatable {
     private var server = Contents()
     private var changes: [Change] = []
     private var shown = Contents()
+    /// Changes made before a full Connect that Kirora accepted while its entries arrive:
+    /// settled once they have, as only they say if the count holds them.
+    private var acceptedEarly: [Int] = []
 
     /// As the contact sees them.
     var entries: [String: InboxEntry] { shown.entries }
@@ -133,7 +141,7 @@ struct InboxState: Sendable, Equatable {
     /// Works out what the contact sees, after either part of it changed.
     private mutating func show() {
         shown = server
-        for change in changes { change.make(on: &shown) }
+        for change in changes { change.make(on: &shown, keepingCount: change.leftOutOfShownCount) }
     }
 
     // MARK: - Changes made here
@@ -151,13 +159,21 @@ struct InboxState: Sendable, Equatable {
     /// may or may not hold them, while the count kept here already does.
     mutating func accepted(_ number: Int, unreadCount count: Int?) {
         guard let index = changes.firstIndex(where: { $0.number == number }) else { return }
+        if incoming != nil, changes[index].counted {
+            acceptedEarly.append(number)
+            return
+        }
         let change = changes.remove(at: index)
         if !change.overruled {
             // An older one still unanswered was made before it.
             for earlier in changes.indices.prefix(index) where change.edit.overrules(changes[earlier].edit) {
                 changes[earlier].overruled = true
             }
-            change.make(on: &server)
+            // Marked unread since: an older `readAll` answered later leaves it so.
+            if case .read(let messageId, _) = change.edit {
+                for earlier in changes.indices.prefix(index) { changes[earlier].spared.insert(messageId) }
+            }
+            change.make(on: &server, keepingCount: change.counted)
             switch change.edit {
             case .read(let messageId, let read): note(.read(messageId, read))
             case .delete(let messageId): note(.deleted(messageId))
@@ -185,7 +201,10 @@ struct InboxState: Sendable, Equatable {
             updatesSinceConnect = []
             // The newest entries only: older ones are fetched again when they're wanted.
             nextCursor = data["inboxNextCursor"]?.stringValue
-            setUnreadCount(data["unreadCount"]?.intValue)
+            if let count = data["unreadCount"]?.intValue {
+                setUnreadCount(count, now: now)
+                for index in changes.indices { changes[index].counted = true }
+            }
         }
         refresh(now: now)
     }
@@ -198,6 +217,7 @@ struct InboxState: Sendable, Equatable {
         // One that wasn't held when everything was marked read may be newer than that.
         spare(arrived.keys.filter { server.entries[$0] == nil })
         server.entries = arrived.compactMapValues { Self.entry($0, after: updatesSinceConnect) }
+        for index in changes.indices { changes[index].counted = false }
         endConnect()
         refresh(now: now)
     }
@@ -213,6 +233,9 @@ struct InboxState: Sendable, Equatable {
     private mutating func endConnect() {
         incoming = nil
         updatesSinceConnect = []
+        let early = acceptedEarly
+        acceptedEarly = []
+        for number in early { accepted(number, unreadCount: nil) }
     }
 
     /// An `inbox` event: an entry at Connect, or a new one later. Answers why it was left out,
@@ -228,12 +251,12 @@ struct InboxState: Sendable, Equatable {
         let count = data["unreadCount"]?.intValue
         if incoming != nil {
             incoming?[entry.messageId] = entry
-            setUnreadCount(count)
+            setUnreadCount(count, now: now)
             return nil
         }
         let known = server.entries[entry.messageId]
         if let known, known.revision >= entry.revision {
-            setUnreadCount(count)
+            setUnreadCount(count, now: now)
             show()
             return nil
         }
@@ -244,7 +267,7 @@ struct InboxState: Sendable, Equatable {
             spare([entry.messageId])
         }
         server.entries[entry.messageId] = entry
-        setUnreadCount(count)
+        setUnreadCount(count, now: now)
         refresh(now: now)
         return nil
     }
@@ -268,7 +291,13 @@ struct InboxState: Sendable, Equatable {
                 }
             }
         }
-        setUnreadCount(data["unreadCount"]?.intValue)
+        if let count = data["unreadCount"]?.intValue {
+            setUnreadCount(count, now: now)
+            // Perhaps marking all as read itself: then it holds what came since, on any device.
+            if data["read"] == .bool(true) {
+                for index in changes.indices where changes[index].edit == .readAll { changes[index].counted = true }
+            }
+        }
         refresh(now: now)
     }
 
@@ -282,22 +311,21 @@ struct InboxState: Sendable, Equatable {
     /// Kirora's, and the entries held are about to be replaced.
     mutating func expire(now: Date?) -> Bool {
         guard let now, incoming == nil, server.entries.values.contains(where: { $0.expiresAt <= now }) else { return false }
-        // As they were when Kirora counted.
-        var counted = server
-        for change in changes where change.counted { change.make(on: &counted) }
-        let unread = counted.entries.values.filter { $0.expiresAt <= now && !$0.read }.count
+        let unread = server.entries.values.filter { $0.expiresAt <= now && !$0.read }.count
         server.unreadCount = max(0, server.unreadCount - unread)
         server.entries = server.entries.filter { $0.value.expiresAt > now }
         show()
         return true
     }
 
-    /// Kirora's count, from an event: it stands whatever the changes made before it do.
-    private mutating func setUnreadCount(_ count: Int?) {
+    /// Kirora's count, from an event. It may have been taken before Kirora saved a change made
+    /// here, so those unanswered are still made on top. It leaves out what has expired, so
+    /// that goes first.
+    private mutating func setUnreadCount(_ count: Int?, now: Date?) {
         guard let count, count >= 0 else { return }
+        _ = expire(now: now)
         latest += 1
         server.unreadCount = count
-        for index in changes.indices { changes[index].counted = true }
     }
 
     /// `messageIds` are newer than any `readAll` still unanswered, which leaves them as

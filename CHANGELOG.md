@@ -85,6 +85,7 @@
   JavaScript or Dart link handler, an inline message's height can be followed, and a tour
   can scroll to a Flutter widget. `startIdentify(_:)` and `startLogout()` keep calls in
   order without waiting for each, so an event never goes to the wrong user.
+  `startSetPushEnabled(_:)` saves the user's choice before it returns.
 - CocoaPods: `Kirora` now links WebKit, AVFoundation, StoreKit and SwiftUI, which iOS
   provides.
 - `logout()` takes the user's messages off screen and closes the inbox first, before it
@@ -104,6 +105,10 @@
 - After `logout()`, a Wi-Fi sign-in page could stop the SDK from removing the device's push
   registration, so the signed-out user's notifications kept arriving. The SDK now tries
   again.
+- `setPushEnabled(false)` called while a sign-in was slow was lost if the app closed before
+  it finished, so the device could keep getting pushes. The choice is now saved at once, and
+  the next start or sign-in finishes removing the device. Of several quick calls, the last
+  one wins.
 - The details of errors in the SDK's logs are private: shown while debugging, hidden in
   logs collected from devices.
 - The privacy manifest now declares the time-since-boot API the SDK uses to measure time

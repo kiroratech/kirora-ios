@@ -419,10 +419,21 @@ public final class Kirora: @unchecked Sendable {
     /// ``logout()``'s is), and while it holds, ``identify(_:)`` doesn't register the device.
     /// `true` registers it again if notifications are already allowed, never prompting; so
     /// does ``requestPushPermission()`` answered ``PushPermission/granted``. Never fails.
+    ///
+    /// The choice is saved at once, before a sign-in under way finishes. Of several quick
+    /// calls, the last one wins.
     public func setPushEnabled(_ enabled: Bool) async {
-        guard !destroyed else { return }
-        await identity.settled()
-        await push.setEnabled(enabled)
+        await beginSetPushEnabled(enabled).value
+    }
+
+    /// ``setPushEnabled(_:)``, saved before this returns.
+    func beginSetPushEnabled(_ enabled: Bool) -> Task<Void, Never> {
+        guard !destroyed else { return Task {} }
+        push.choose(enabled)
+        return Task {
+            await identity.settled()
+            await push.followChoice()
+        }
     }
 
     /// Records the user's consent to marketing pushes, as your app asked them. The

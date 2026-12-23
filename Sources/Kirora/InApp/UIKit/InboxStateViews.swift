@@ -90,23 +90,23 @@ final class InboxStateView: UIView {
         let column = UIStackView()
         column.axis = .vertical
         column.alignment = .center
-        column.spacing = 8
+        column.spacing = 10
         column.translatesAutoresizingMaskIntoConstraints = false
         let image = UIImageView(image: UIImage(systemName: icon, withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .regular)))
         image.tintColor = colors.muted
         image.isAccessibilityElement = false
         column.addArrangedSubview(image)
         column.setCustomSpacing(16, after: image)
-        let title = colors.label(heading, colors.font(18, .bold, .headline), colors.text, .center)
+        let title = colors.label(heading, colors.font(18, .semibold, .headline), colors.text, .center)
         title.accessibilityTraits = .header
         column.addArrangedSubview(title)
         let words = colors.label(line, colors.font(15, .regular, .subheadline), colors.muted, .center)
         column.addArrangedSubview(words)
         if let button {
-            column.setCustomSpacing(24, after: words)
+            column.setCustomSpacing(22, after: words)
             column.addArrangedSubview(button)
         }
-        return InboxStateView(column, gap: 150, sides: 32)
+        return InboxStateView(column, gap: 150, sides: 40)
     }
 }
 #endif

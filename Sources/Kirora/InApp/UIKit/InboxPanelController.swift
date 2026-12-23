@@ -20,9 +20,8 @@ final class InboxPanelController: UITableViewController {
     /// Icons and pictures that couldn't be loaded, by address: left out until the list is
     /// opened again.
     private var failedImages: Set<String> = []
-    /// Our own buttons in the bar, not system items, so they keep the inbox's colours.
+    /// "Mark all as read", for the bar over the list.
     let readAllButton = InAppButton(type: .custom)
-    private lazy var readAll = UIBarButtonItem(customView: readAllButton)
 
     /// In the app's own screen, in a ``KiroraInboxView``: no bar, nothing to close, and it
     /// changes nothing of the app's around it.
@@ -58,30 +57,21 @@ final class InboxPanelController: UITableViewController {
     private var muted: UIColor { colors.muted }
     private var accent: UIColor { colors.accent }
 
-    /// The panel's own bar.
-    private func buildBar() {
-        // A back chevron, the title at the start, and "Mark all as read" at the end.
+    /// The panel's own bar, for the screen it's in.
+    private(set) lazy var bar = InboxBar(back: backButton, heading: heading, readAll: readAllButton)
+
+    private func setUpBar() {
         backButton.setImage(UIImage(systemName: "chevron.left", withConfiguration: UIImage.SymbolConfiguration(pointSize: 18, weight: .semibold))?.imageFlippedForRightToLeftLayoutDirection(), for: .normal)
         backButton.onTap = { [weak self] in self?.close() }
-        backButton.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        backButton.heightAnchor.constraint(equalToConstant: 44).isActive = true
-        let back = UIBarButtonItem(customView: backButton)
+        heading.numberOfLines = 0
         heading.adjustsFontForContentSizeCategory = true
         heading.accessibilityTraits = .header
-        let title = UIBarButtonItem(customView: heading)
-        // Plain, as on the boards: no glass capsule behind them on iOS 26. Before they're in
-        // the bar, which doesn't look again until something else in it changes.
-        #if compiler(>=6.2)
-        if #available(iOS 26.0, *) {
-            for item in [back, title, readAll] { item.hidesSharedBackground = true }
-        }
-        #endif
-        navigationItem.leftBarButtonItems = [back, title]
+        readAllButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 12, bottom: 0, right: 12)
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        if !embedded { buildBar() }
+        if !embedded { setUpBar() }
         readAllButton.titleLabel?.adjustsFontForContentSizeCategory = true
         readAllButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         readAllButton.onTap = { [weak self] in self?.readAllTapped() }
@@ -91,7 +81,7 @@ final class InboxPanelController: UITableViewController {
         tableView.estimatedRowHeight = 96
         tryAgain.titleLabel?.adjustsFontForContentSizeCategory = true
         tryAgain.pressed = UIColor.black.withAlphaComponent(0.2)
-        tryAgain.radius = 12
+        tryAgain.radius = 10
         tryAgain.contentEdgeInsets = UIEdgeInsets(top: 10, left: 20, bottom: 10, right: 20)
         tryAgain.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
         tryAgain.onTap = { [weak self] in self?.retry() }
@@ -165,7 +155,7 @@ final class InboxPanelController: UITableViewController {
         colors = InboxCell.Colors(look)
         let mode = look.interfaceStyle
         // The bar around an embedded list is the app's.
-        if !embedded { navigationController?.overrideUserInterfaceStyle = mode }
+        if !embedded { parent?.overrideUserInterfaceStyle = mode }
         overrideUserInterfaceStyle = mode
         backButton.tintColor = text
         heading.text = words(.title)
@@ -175,15 +165,9 @@ final class InboxPanelController: UITableViewController {
         refreshControl?.accessibilityLabel = words(.refresh)
         heading.font = colors.font(20, .bold, .title3)
         heading.textColor = text
-        heading.sizeToFit()
         readAllButton.setTitleColor(colors.link, for: .normal)
-        readAllButton.titleLabel?.font = colors.font(15, .semibold, .subheadline)
-        let bar = UINavigationBarAppearance()
-        bar.configureWithOpaqueBackground()
-        bar.backgroundColor = colors.background
-        bar.shadowColor = colors.line
-        navigationItem.standardAppearance = bar
-        navigationItem.scrollEdgeAppearance = bar
+        readAllButton.titleLabel?.font = colors.font(14, .semibold, .subheadline)
+        if !embedded { bar.restyle(colors) }
         view.backgroundColor = colors.background
         tableView.backgroundColor = colors.background
         tableView.separatorColor = colors.line
@@ -203,7 +187,7 @@ final class InboxPanelController: UITableViewController {
     private func buildStates(_ look: InboxLook?) {
         empty = .note(icon: look?.icon == "envelope" ? "envelope" : "bell", heading: words(.emptyTitle), line: words(.emptyText), colors: colors)
         loading = .loading(words(.loading), colors: colors)
-        tryAgain.titleLabel?.font = colors.font(16, .semibold, .body)
+        tryAgain.titleLabel?.font = colors.font(15, .semibold, .subheadline)
         tryAgain.setTitleColor(colors.buttonText, for: .normal)
         tryAgain.backgroundColor = accent
         tryAgain.focusRing = accent
@@ -312,7 +296,7 @@ final class InboxPanelController: UITableViewController {
         tableView.separatorStyle = messages.isEmpty ? .none : .singleLine
         // "Mark all as read" shows only while there's something to mark.
         hasUnread = change.unreadCount > 0 || messages.contains { !$0.read }
-        if !embedded { navigationItem.rightBarButtonItem = hasUnread ? readAll : nil }
+        if !embedded { bar.showReadAll(hasUnread) }
         if messages.isEmpty { loadMore() }
         onChange()
     }
@@ -349,7 +333,7 @@ final class InboxPanelController: UITableViewController {
         let words = words(.changeFailed)
         UIAccessibility.post(notification: .announcement, argument: words)
         notice?.removeFromSuperview()
-        guard let holder = (embedded ? view.superview : navigationController?.view) ?? view else { return }
+        guard let holder = view.superview ?? view else { return }
         let label = colors.label(words, colors.font(15, .regular, .subheadline), colors.background, .center)
         let box = UIView()
         box.backgroundColor = colors.text

@@ -127,7 +127,9 @@ gave none) is a failed fetch, as `fail` is.
   user. Settle the wrapper's promise or future from the task each returns. A sign-in called
   after a logout waits for that logout to finish, about 5 seconds at most. Forward
   `setPushConsent()` the same way, with `kirora.startSetPushConsent(granted)`, so a choice
-  is never recorded for the next user.
+  is never recorded for the next user. Forward `setPushEnabled()` with
+  `kirora.startSetPushEnabled(enabled)`, which saves the choice before it returns. The last
+  call wins, so the wrapper needs no queue of its own.
 - **Taps.** The SDK reports the tap to Kirora and opens its link before the listener hears
   it (it waits up to 1.5 seconds for the report). Taps before the listener is attached (one
   that launched the app) are held, the latest ten, and delivered in order when it is. A tap

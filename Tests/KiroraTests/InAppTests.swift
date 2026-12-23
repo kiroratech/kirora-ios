@@ -1443,13 +1443,16 @@ struct InAppShowingTests {
         app.lifecycle.fire(.launched)
         let signIn = Task { try? await kirora.identify() }
         await settle(0.05)
-        let began = uptime()
-        let asked = Task { try await kirora.showMessage("campaign_1") }
-        let waited = Task { () -> Double in try? await asked.value; return uptime() - began }
-        await settle(1)
+        let ended = Locked(false)
+        let asked = Task {
+            try? await kirora.showMessage("campaign_1")
+            ended.withLock { $0 = true }
+        }
+        // It ends by itself, with the sign-in still waiting.
+        #expect(await eventually { ended.current })
         release.withLock { $0 = true }
         await signIn.value
-        #expect(await waited.value < 0.9)
+        await asked.value
         #expect(presenter.shownIds.isEmpty)
         #expect(app.server.requests("POST", "/client/v1/in-app/show").isEmpty)
     }
@@ -2468,6 +2471,290 @@ struct InAppShowingTests {
         // One held already still brings the count.
         inbox.receive(event("b", count: 5), now: nil)
         #expect(inbox.unreadCount == 5 && inbox.entries.count == 2)
+    }
+
+    /// An inbox holding `a`, unread, and `b`, read, with `unread` in all.
+    private func inboxWithTwo(unread: Int64, expiresAt: String = "2027-02-01T00:00:00.000Z") -> InboxState {
+        var inbox = InboxState()
+        inbox.connected(.object(["unchanged": .bool(false), "unreadCount": .int(unread)]), now: nil)
+        inbox.receive(inboxEvent("a", expiresAt: expiresAt), now: nil)
+        inbox.receive(inboxEvent("b", read: true), now: nil)
+        inbox.ready(now: nil)
+        return inbox
+    }
+
+    private func newInboxEvent(_ messageId: String, unreadCount: Int64) -> JSONValue {
+        guard case .object(var fields) = inboxEvent(messageId) else { return .null }
+        fields["unreadCount"] = .int(unreadCount)
+        return .object(fields)
+    }
+
+    private struct CountCase: Sendable {
+        let edit: InboxState.Edit
+        /// Shown once it's made, then once a message counted before it arrives.
+        let made: Int, shown: Int
+        /// The `inboxState` it brings, but for its count.
+        let state: [String: JSONValue]
+    }
+
+    private static let countCases = [
+        CountCase(edit: .read("a", true), made: 2, shown: 3, state: ["messageIds": .array([.string("a")]), "read": .bool(true)]),
+        CountCase(edit: .read("b", false), made: 4, shown: 5, state: ["messageIds": .array([.string("b")]), "read": .bool(false)]),
+        CountCase(edit: .delete("a"), made: 2, shown: 3, state: ["messageIds": .array([.string("a")]), "deleted": .bool(true)]),
+        CountCase(edit: .readAll, made: 0, shown: 1, state: ["messageIds": .array([.string("a")]), "read": .bool(true)]),
+    ]
+
+    @Test(arguments: countCases, [false, true])
+    private func aNewMessagesCountDoesntCancelAnUnansweredChange(_ test: CountCase, answerFirst: Bool) {
+        var inbox = inboxWithTwo(unread: 3)
+        let change = inbox.make(test.edit)
+        #expect(inbox.unreadCount == test.made)
+        // Counted before Kirora saved the change.
+        inbox.receive(newInboxEvent("c", unreadCount: 4), now: nil)
+        #expect(inbox.unreadCount == test.shown)
+        var state = test.state
+        state["unreadCount"] = .int(Int64(test.shown))
+        if answerFirst {
+            inbox.accepted(change, unreadCount: test.shown)
+            #expect(inbox.unreadCount == test.shown)
+            inbox.state(.object(state), now: nil)
+        } else {
+            inbox.state(.object(state), now: nil)
+            #expect(inbox.unreadCount == test.shown)
+            inbox.accepted(change, unreadCount: test.shown)
+        }
+        #expect(inbox.unreadCount == test.shown)
+    }
+
+    @Test(arguments: countCases)
+    private func aRefusedChangeLeavesTheCountANewMessageBrought(_ test: CountCase) {
+        var inbox = inboxWithTwo(unread: 3)
+        let change = inbox.make(test.edit)
+        inbox.receive(newInboxEvent("c", unreadCount: 4), now: nil)
+        inbox.refused(change)
+        #expect(inbox.unreadCount == 4)
+    }
+
+    @Test func anUnreadMessageExpiringDuringAnUnansweredReadIsCountedOnce() throws {
+        let later = try #require(ISO8601DateFormatter().date(from: "2027-01-02T00:00:00Z"))
+        var inbox = inboxWithTwo(unread: 3, expiresAt: "2027-01-01T00:00:00.000Z")
+        let read = inbox.make(.read("a", true))
+        let expired = inbox.expire(now: later)
+        #expect(expired)
+        #expect(inbox.unreadCount == 2)
+        inbox.accepted(read, unreadCount: nil)
+        #expect(inbox.unreadCount == 2)
+        // A count that comes before the expiry is noticed here leaves it out already.
+        var other = inboxWithTwo(unread: 3, expiresAt: "2027-01-01T00:00:00.000Z")
+        other.receive(newInboxEvent("c", unreadCount: 3), now: later)
+        #expect(other.entries["a"] == nil && other.unreadCount == 3)
+    }
+
+    @Test func theUnreadCountNeverGoesBelowZeroAndEndsAsKiroras() {
+        var inbox = inboxWithTwo(unread: 1)
+        let read = inbox.make(.read("a", true))
+        // Kirora had saved the read already.
+        inbox.state(.object(["messageIds": .array([]), "unreadCount": .int(0)]), now: nil)
+        #expect(inbox.unreadCount == 0)
+        inbox.accepted(read, unreadCount: 0)
+        #expect(inbox.unreadCount == 0)
+        inbox.state(.object(["messageIds": .array([.string("a")]), "read": .bool(true), "unreadCount": .int(0)]), now: nil)
+        #expect(inbox.unreadCount == 0)
+    }
+
+    /// A full Connect's entries say whether its count holds a read still unanswered.
+    @Test(arguments: [false, true])
+    func aConnectsEntriesSettleAnUnansweredRead(saved: Bool) {
+        var inbox = inboxWithTwo(unread: 3)
+        let read = inbox.make(.read("a", true))
+        inbox.connected(.object(["unchanged": .bool(false), "unreadCount": .int(saved ? 2 : 3)]), now: nil)
+        inbox.receive(inboxEvent("a", read: saved), now: nil)
+        inbox.receive(inboxEvent("b", read: true), now: nil)
+        inbox.ready(now: nil)
+        #expect(inbox.unreadCount == 2)
+        inbox.accepted(read, unreadCount: 2)
+        #expect(inbox.unreadCount == 2)
+    }
+
+    enum AnswerTime: CaseIterable { case beforeEntries, afterEntries }
+
+    /// A change made before a full Connect is taken off once, whether or not its count and
+    /// entries hold it already, and whether its answer comes before or after them.
+    @Test(arguments: [InboxState.Edit.read("a", true), .delete("a"), .readAll], [false, true])
+    func aChangeAnsweredAroundAConnectIsTakenOffOnce(_ edit: InboxState.Edit, saved: Bool) {
+        for answer in AnswerTime.allCases {
+            var inbox = inboxWithTwo(unread: 3)
+            let change = inbox.make(edit)
+            let expected = edit == .readAll ? 0 : 2
+            inbox.connected(.object(["unchanged": .bool(false), "unreadCount": .int(saved ? Int64(expected) : 3)]), now: nil)
+            if answer == .beforeEntries { inbox.accepted(change, unreadCount: expected) }
+            if !(saved && edit == .delete("a")) { inbox.receive(inboxEvent("a", read: saved), now: nil) }
+            inbox.receive(inboxEvent("b", read: true), now: nil)
+            inbox.ready(now: nil)
+            #expect(inbox.unreadCount == expected)
+            if answer == .afterEntries { inbox.accepted(change, unreadCount: expected) }
+            #expect(inbox.unreadCount == expected)
+            // Never unread again, or back.
+            #expect(edit == .delete("a") ? inbox.entries["a"] == nil : inbox.entries["a"]?.read == true)
+        }
+    }
+
+    /// Deleted while "Mark all as read" is unanswered, and refused: it counts again.
+    @Test(arguments: [false, true])
+    func aNewMessageWhoseDeletionIsRefusedStillCountsAfterReadAll(refusedFirst: Bool) {
+        var inbox = inboxWithTwo(unread: 3)
+        let readAll = inbox.make(.readAll)
+        inbox.receive(newInboxEvent("c", unreadCount: 4), now: nil)
+        let delete = inbox.make(.delete("c"))
+        #expect(inbox.unreadCount == 0)
+        if refusedFirst { inbox.refused(delete) }
+        inbox.accepted(readAll, unreadCount: 1)
+        if !refusedFirst { inbox.refused(delete) }
+        #expect(inbox.unreadCount == 1)
+        #expect(inbox.entries["c"]?.read == false)
+    }
+
+    /// Its answer comes first, and the older "Mark all as read"'s after a reconnect.
+    @Test func aMessageMarkedUnreadAfterReadAllStaysUnread() {
+        var inbox = inboxWithTwo(unread: 1)
+        let readAll = inbox.make(.readAll), unread = inbox.make(.read("a", false))
+        inbox.accepted(unread, unreadCount: 1)
+        inbox.connected(.object(["unchanged": .bool(false), "unreadCount": .int(1)]), now: nil)
+        inbox.receive(inboxEvent("a"), now: nil)
+        inbox.receive(inboxEvent("b", read: true), now: nil)
+        inbox.ready(now: nil)
+        inbox.accepted(readAll, unreadCount: 0)
+        #expect(inbox.entries["a"]?.read == false)
+        #expect(inbox.unreadCount == 1)
+    }
+
+    /// Changes, answers, refusals, new messages, expiries and reconnects in random orders, against
+    /// a small Kirora: once all is heard, the inbox is as Kirora has it.
+    @Test func anyOrderOfInboxEventsEndsAsKiroraHasIt() {
+        struct Random: RandomNumberGenerator {
+            var state: UInt64
+            mutating func next() -> UInt64 {
+                state &+= 0x9E37_79B9_7F4A_7C15
+                var z = state
+                z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+                z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+                return z ^ (z >> 31)
+            }
+        }
+        enum Event { case connected(JSONValue), entry(JSONValue), state(JSONValue), ready }
+        struct Call { let number: Int, edit: InboxState.Edit, refused: Bool }
+        let start = Date(timeIntervalSince1970: 1_798_761_600) // 2027-01-01
+
+        for seed in 1...500 {
+            var random = Random(state: UInt64(seed)), now = start, steps: [String] = []
+            var kirora: [String: (read: Bool, expires: Date)] = [:], made = 0
+            var stream: [Event] = [], sent: [Call] = [], answers: [(Call, Int)] = []
+            var inbox = InboxState()
+
+            func count() -> Int { kirora.values.filter { !$0.read && $0.expires > now }.count }
+            func event(_ id: String, live: Bool) -> JSONValue {
+                let entry = kirora[id]!
+                guard case .object(var fields) = inboxEvent(id, read: entry.read, expiresAt: isoTimestamp(entry.expires)) else { return .null }
+                if live { fields["unreadCount"] = .int(Int64(count())) }
+                return .object(fields)
+            }
+            func add(live: Bool) {
+                made += 1
+                kirora["m\(made)"] = (false, now.addingTimeInterval(random.next() % 3 == 0 ? 20 : 1_000_000))
+                if live { stream.append(.entry(event("m\(made)", live: true))) }
+            }
+            func connect() {
+                inbox.cutOff(now: now)
+                stream = [.connected(.object(["unchanged": .bool(false), "unreadCount": .int(Int64(count()))]))]
+                stream += kirora.filter { $0.value.expires > now }.keys.sorted().map { .entry(event($0, live: false)) } + [.ready]
+            }
+            func handle() {
+                let call = sent.removeFirst()
+                var ids: [String] = [], change: [String: JSONValue] = [:]
+                if !call.refused {
+                    switch call.edit {
+                    case .read(let id, let read):
+                        if kirora[id] != nil { kirora[id]!.read = read; ids = [id]; change = ["read": .bool(read)] }
+                    case .delete(let id):
+                        if kirora.removeValue(forKey: id) != nil { ids = [id]; change = ["deleted": .bool(true)] }
+                    case .readAll:
+                        ids = kirora.filter { !$0.value.read }.keys.sorted(); change = ["read": .bool(true)]
+                        for id in ids { kirora[id]!.read = true }
+                    }
+                }
+                if !ids.isEmpty {
+                    change["messageIds"] = .array(ids.map { .string($0) }); change["unreadCount"] = .int(Int64(count()))
+                    stream.append(.state(.object(change)))
+                }
+                answers.append((call, count()))
+            }
+            func answer() {
+                let (call, unread) = answers.remove(at: Int(random.next() % UInt64(answers.count)))
+                if call.refused { inbox.refused(call.number) } else { inbox.accepted(call.number, unreadCount: unread) }
+            }
+            func hear() {
+                switch stream.removeFirst() {
+                case .connected(let data): inbox.connected(data, now: now)
+                case .entry(let data): inbox.receive(data, now: now)
+                case .state(let data): inbox.state(data, now: now)
+                case .ready: inbox.ready(now: now)
+                }
+            }
+
+            for _ in 0..<3 { add(live: false) }
+            connect()
+            while !stream.isEmpty { hear() }
+            for _ in 0..<30 {
+                switch random.next() % 12 {
+                case 0, 1, 2:
+                    let ids = inbox.entries.keys.sorted()
+                    guard !ids.isEmpty else { continue }
+                    let id = ids[Int(random.next() % UInt64(ids.count))]
+                    let edit: InboxState.Edit = [.read(id, true), .read(id, false), .delete(id), .readAll][Int(random.next() % 4)]
+                    sent.append(Call(number: inbox.make(edit), edit: edit, refused: random.next() % 5 == 0))
+                    steps.append("make \(edit) refused \(sent.last!.refused)")
+                case 3, 4: if !sent.isEmpty { handle(); steps.append("saved") }
+                case 5, 6: if !answers.isEmpty { answer(); steps.append("answered") }
+                case 7, 8, 9: if !stream.isEmpty { steps.append("heard \(stream[0])"); hear() }
+                case 10: add(live: true); steps.append("new")
+                default:
+                    if random.next() % 2 == 0 { connect(); steps.append("reconnect") } else {
+                        now += 10; steps.append("10 seconds")
+                        // Kirora tells of an unread one that expires; the inbox may notice first.
+                        for (id, entry) in kirora.sorted(by: { $0.key < $1.key }) where entry.expires <= now {
+                            kirora[id] = nil
+                            guard !entry.read else { continue }
+                            stream.append(.state(.object(["messageIds": .array([.string(id)]), "deleted": .bool(true), "unreadCount": .int(Int64(count()))])))
+                        }
+                        if random.next() % 2 == 0 { _ = inbox.expire(now: now) }
+                    }
+                }
+                if inbox.unreadCount < 0 { Issue.record("below zero, seed \(seed)") }
+            }
+            while !sent.isEmpty { handle() }
+            while !stream.isEmpty || !answers.isEmpty {
+                if stream.isEmpty || (!answers.isEmpty && random.next() % 2 == 0) { answer() } else { hear() }
+            }
+            _ = inbox.expire(now: now)
+            let expected = kirora.filter { $0.value.expires > now }.mapValues(\.read)
+            guard inbox.unreadCount == count(), inbox.entries.mapValues(\.read) == expected else {
+                Issue.record("seed \(seed): \(inbox.unreadCount) unread, Kirora has \(count()); \(inbox.entries.mapValues(\.read)), Kirora has \(expected)\n\(steps.map { String($0.prefix(160)) }.joined(separator: "\n"))")
+                return
+            }
+        }
+    }
+
+    /// Read here, and too old to be sent again: the new count has it taken off already.
+    @Test(arguments: [false, true])
+    func aReadOfAMessageAConnectLeavesOutIsTakenOffOnce(answeredFirst: Bool) {
+        var inbox = inboxWithTwo(unread: 3)
+        let read = inbox.make(.read("a", true))
+        inbox.connected(.object(["unchanged": .bool(false), "unreadCount": .int(2)]), now: nil)
+        if answeredFirst { inbox.accepted(read, unreadCount: 2) }
+        inbox.receive(inboxEvent("b", read: true), now: nil)
+        inbox.ready(now: nil)
+        if !answeredFirst { inbox.accepted(read, unreadCount: 2) }
+        #expect(inbox.unreadCount == 2)
     }
 
     @Test func aPageFromBeforeAFullConnectIsDropped() throws {

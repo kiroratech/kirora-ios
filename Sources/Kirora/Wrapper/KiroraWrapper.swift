@@ -355,4 +355,9 @@ extension Kirora {
     /// recorded for a user from a later one. The task ends, or fails, as
     /// ``setPushConsent(_:)`` does.
     public func startSetPushConsent(_ granted: Bool) -> Task<Void, Error> { beginSetPushConsent(granted) }
+
+    /// ``setPushEnabled(_:)`` for a wrapper. The choice is saved before this returns, so
+    /// closing the app can't lose it, and the last of several calls wins. The task ends as
+    /// ``setPushEnabled(_:)`` does.
+    public func startSetPushEnabled(_ enabled: Bool) -> Task<Void, Never> { beginSetPushEnabled(enabled) }
 }

@@ -39,9 +39,9 @@ final class InboxPanelWindow {
         if let scene = window.windowScene {
             sceneClosed = onNotification(UIScene.didDisconnectNotification, from: scene) { [weak self] in self?.ended() }
         }
-        let navigation = InboxNavigationController(rootViewController: panel)
-        navigation.modalPresentationStyle = .fullScreen
-        root.present(navigation, animated: true)
+        let screen = InboxScreenController(panel)
+        screen.modalPresentationStyle = .fullScreen
+        root.present(screen, animated: true)
     }
 
     private func close() {
@@ -57,13 +57,6 @@ final class InboxPanelWindow {
         client?.inApp?.post(.inboxOpen(false))
         panel.stopListening()
         retire(window)
-    }
-}
-
-/// The panel's bar and list, which turn only as the app's own screen does.
-private final class InboxNavigationController: UINavigationController {
-    override var supportedInterfaceOrientations: UIInterfaceOrientationMask {
-        presentingViewController?.supportedInterfaceOrientations ?? super.supportedInterfaceOrientations
     }
 }
 #endif

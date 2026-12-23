@@ -226,7 +226,7 @@ With `trackAppLifecycle: true`, the SDK also tracks `Application Installed`, `Ap
 | --- | --- | --- |
 | `setTrackingConsent(_:)` | This device and workspace | Behavioural events, sessions and influenced app-open reports |
 | `requestPushPermission()` | iOS notification permission | Asks iOS whether notifications may be shown |
-| `setPushEnabled(_:)` | This device and workspace | Registers or detaches this device; survives logout |
+| `setPushEnabled(_:)` | This device and workspace | Registers or detaches this device; saved at once, and survives logout |
 | `setPushConsent(_:)` | The signed-in user | Records their marketing push choice with Kirora |
 
 Withdrawing tracking clears queued events and ends the session; data Kirora already accepted is not recalled. Push registration, delivery reports and taps are operational and don't depend on tracking consent. Transactional push needs iOS permission; marketing push also needs the user's marketing consent.

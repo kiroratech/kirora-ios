@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Kirora
+@_spi(Wrapper) @testable import Kirora
 
 // The shared conformance cases of the client SDK interface (`sdk-interface.md`, "Shared
 // conformance cases"), and the 14 and 16 November additions they cover.
@@ -584,6 +584,86 @@ struct PushStatusTests {
         // Restarted too: the choice is the device's.
         try await app.start(push: .enabled).identify(userToken("B"))
         #expect(app.server.requests.filter { $0.method == "PUT" }.count == 1)
+    }
+
+    @Test func pushTurnedOffDuringASlowSignInHoldsAfterARestart() async throws {
+        let app = TestApp()
+        try await app.start(push: .enabled).identify(userToken("A"))
+        // Restarted. The sign-in never gets its token, and the app closes meanwhile.
+        let slow = app.start(fetchUserToken: {
+            await sleep(seconds: 30)
+            return userToken("A")
+        }, push: .enabled)
+        _ = slow.startIdentify()
+        _ = slow.startSetPushEnabled(false)
+        #expect(app.stored(StorageKeys.pushDisabled) != nil)
+        #expect(deletes(app) == 0)
+        slow.destroy()
+        // The next start finishes it, before anyone signs in.
+        let kirora = app.start(push: .enabled)
+        app.lifecycle.fire(.launched)
+        #expect(await eventually { deletes(app) == 1 })
+        try await kirora.identify(userToken("A"))
+        #expect(await kirora.getPushStatus() == .disabled)
+        #expect(app.server.requests.filter { $0.method == "PUT" }.count == 1)
+        #expect(deletes(app) == 1)
+    }
+
+    @Test func aSignInFinishesAPushTurnOffTheAppClosedDuring() async throws {
+        let app = TestApp()
+        try await app.start(push: .enabled).identify(userToken("A"))
+        app.store.set("1", for: app.scopedKey(StorageKeys.pushDisabled))
+        let kirora = app.start(push: .enabled)
+        try await kirora.identify(userToken("B"))
+        #expect(await eventually { deletes(app) == 1 })
+        #expect(app.server.requests.filter { $0.method == "PUT" }.count == 1)
+        #expect(await kirora.getPushStatus() == .disabled)
+    }
+
+    /// Turned off by a user who never registered: the last user's registration goes, by the
+    /// device's secret.
+    @Test func turningPushOffDetachesAnEarlierUsersRegistration() async throws {
+        let app = TestApp()
+        try await app.start(push: .enabled).identify(userToken("A"))
+        app.push.status.withLock { $0 = .notDetermined }
+        let kirora = app.start(push: .enabled)
+        try await kirora.identify(userToken("B"))
+        #expect(app.server.requests.filter { $0.method == "PUT" }.count == 1)
+        await kirora.setPushEnabled(false)
+        let detached = app.server.requests.filter { $0.method == "DELETE" }
+        #expect(detached.count == 1)
+        #expect(detached.first?.headers["Authorization"]?.hasPrefix("Device ") == true)
+    }
+
+    @Test(arguments: [false, true]) func theLastOfTwoQuickPushChoicesWins(last: Bool) async throws {
+        let app = TestApp()
+        let kirora = app.start(push: .enabled)
+        try await kirora.identify(userToken("u"))
+        let first = kirora.startSetPushEnabled(!last), second = kirora.startSetPushEnabled(last)
+        await first.value
+        await second.value
+        #expect(await kirora.getPushStatus() == (last ? .enabled : .disabled))
+        // Kirora heard the same thing last.
+        let heard = app.server.requests.filter { $0.path.contains("/devices/") && ["PUT", "DELETE"].contains($0.method) }
+        #expect(heard.last?.method == (last ? "PUT" : "DELETE"))
+    }
+
+    @Test func pushTurnedOffDuringARegistrationDetachesIt() async throws {
+        let app = TestApp()
+        let registering = Locked(false)
+        app.server.answer { request in
+            guard request.method == "PUT", request.path.contains("/devices/") else { return nil }
+            registering.withLock { $0 = true }
+            return FakeAnswer(status: 200, body: .object(["data": .object(["lastSeenAt": .string("2027-01-01T00:00:00.000Z")])]), delay: 0.2)
+        }
+        let kirora = app.start(push: .enabled)
+        let signIn = kirora.startIdentify(userToken("u"))
+        #expect(await eventually { registering.current })
+        let off = kirora.startSetPushEnabled(false)
+        try await signIn.value
+        await off.value
+        #expect(await eventually { deletes(app) == 1 })
+        #expect(await kirora.getPushStatus() == .disabled)
     }
 
     @Test func turningPushOnRegistersWithoutPrompting() async throws {
