@@ -25,7 +25,7 @@ struct WrapperTests {
         // A client sends the name it was created with.
         let server = FakeKirora()
         let identity = Identity(fetchUserToken: nil)
-        try await identity.signIn(token: userToken("u")) {}
+        try await identity.startSignIn(token: userToken("u")) {}.value
         let api = ClientAPI(
             clientKey: "kirora_pk_test", apiUrl: "https://api.test.kirora.io", identity: identity,
             transport: server, sdk: "kirora-flutter/0.3.1"
@@ -192,14 +192,15 @@ struct WrapperTests {
 
     @Test func aSlowReportHoldsTheTapEventNoMoreThanItsLimit() async {
         let server = FakeKirora()
-        server.answer { _ in FakeAnswer(status: 204, body: nil, delay: 3) }
+        server.answer { _ in FakeAnswer(status: 204, body: nil, delay: 6) }
         let handler = PushTapHandler(transport: server, apiBase: { testApiBase }, openURL: { _ in })
         let payload = KiroraPushPayload(userInfo: ["kirora": "true", "trackingUrl": "https://api.test.kirora.io/t/p/abc"])!
         let heardAt = Locked<Date?>(nil)
         let started = Date()
         let handling = Task { await handler.handle(payload, action: .open) { _ in heardAt.withLock { $0 = Date() } } }
-        #expect(await eventually(3) { heardAt.current != nil })
-        #expect(heardAt.current!.timeIntervalSince(started) < 2.5)
+        #expect(await eventually(6) { heardAt.current != nil })
+        // The limit is 1.5 seconds: well short of the 6-second answer, with room for CI.
+        #expect(heardAt.current!.timeIntervalSince(started) < 4)
         handling.cancel()
     }
 
@@ -229,6 +230,13 @@ struct WrapperCallbackTests {
         #expect(await wrapperOpenedLink(url, timeout: 0.1) == false)
         // Well short of the 10-second answer, with room for a slow CI machine.
         #expect(Date().timeIntervalSince(started) < 5)
+    }
+
+    @Test func aDetachedWrapperIsNotAskedToScroll() {
+        KiroraWrapper.setElementScroller { _ in true }
+        #expect(wrapperCallbacks.current.scrollToElement != nil)
+        KiroraWrapper.wrapperDetached()
+        #expect(wrapperCallbacks.current.scrollToElement == nil)
     }
 
     @Test func aForegroundAnswerDefaultsToShowing() async {

@@ -62,6 +62,10 @@ public final class KiroraApiError: KiroraError, @unchecked Sendable {
     /// True for 408, 425, 429 and 5xx: the same call may succeed later.
     public var isRetryable: Bool { [408, 425, 429].contains(status) || status >= 500 }
 
+    /// Whether the same call may succeed later: it's retryable, or the refusal isn't
+    /// Kirora's, whose own have a code (a Wi-Fi sign-in page's, say).
+    var mayPass: Bool { isRetryable || (code == nil && status != 401) }
+
     public override var description: String {
         "Kirora: \(message) (\(status)\(code.map { " \($0)" } ?? ""))"
     }

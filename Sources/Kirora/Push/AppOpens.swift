@@ -182,7 +182,7 @@ final class AppOpens: @unchecked Sendable {
                 remove(next)
             } catch let error as KiroraApiError where error.status == 404 || error.status == 400 {
                 // Not registered to this user any more, or too old: the next start registers.
-                log.debug("App open dropped: \(error)")
+                log.debug("App open dropped", error)
                 remove(next)
             } catch let error as KiroraApiError where error.status == 401 {
                 log.error("App open not sent", error)

@@ -1,0 +1,87 @@
+{
+  "description": "An emoji rating with 4 options: it has 3 or 5 faces",
+  "problems": [
+    {
+      "path": "steps[0].root.children[0].options",
+      "message": "Use 3 or 5 options: an emoji rating has 3 or 5 faces."
+    }
+  ],
+  "delivery": {
+    "format": "1.0",
+    "messageId": "019b2a4e-7c1d-7a3e-9f10-2b6c8d4e5f61",
+    "dispatchId": "019b2a4e-6a00-7000-8000-000000000001",
+    "revision": 1,
+    "priority": 1734400000000,
+    "expiresAt": "2026-12-31T00:00:00Z",
+    "language": "en",
+    "direction": "ltr",
+    "display": {
+      "mode": "modal",
+      "position": "center",
+      "delay": {
+        "value": 2,
+        "unit": "seconds"
+      }
+    },
+    "theme": {
+      "colors": {
+        "background": {
+          "light": "#FFFFFF",
+          "dark": "#1C1C1E"
+        },
+        "text": {
+          "light": "#111111",
+          "dark": "#F2F2F2"
+        },
+        "accent": {
+          "light": "#2950D9",
+          "dark": "#7C9BFF"
+        },
+        "buttonText": {
+          "light": "#FFFFFF",
+          "dark": "#0B0B0B"
+        }
+      },
+      "baseFontSize": 16
+    },
+    "steps": [
+      {
+        "id": "main",
+        "root": {
+          "type": "column",
+          "gap": 12,
+          "padding": 24,
+          "children": [
+            {
+              "type": "choicePicker",
+              "questionId": "mood",
+              "label": "How was it?",
+              "displayStyle": "emoji",
+              "options": [
+                {
+                  "value": 1,
+                  "label": "Face 1"
+                },
+                {
+                  "value": 2,
+                  "label": "Face 2"
+                },
+                {
+                  "value": 3,
+                  "label": "Face 3"
+                },
+                {
+                  "value": 4,
+                  "label": "Face 4"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ],
+    "animation": {
+      "enter": "fade"
+    }
+  }
+}

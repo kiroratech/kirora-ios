@@ -43,8 +43,8 @@ public struct KiroraOptions: Sendable {
     /// what is sent.
     public var logLevel: LogLevel
 
-    /// Called on the main thread with a push's link when the user taps it. Return `true` if
-    /// your app opened it itself. Otherwise the SDK opens it: a universal link in your app
+    /// Called on the main thread with a push's link when the user taps it, or an in-app
+    /// message's. Return `true` if your app opened it itself. Otherwise the SDK opens it: a universal link in your app
     /// (through your scene or app delegate), anything else with `UIApplication.open`.
     public var handleDeepLink: (@MainActor @Sendable (URL) -> Bool)?
 
@@ -56,9 +56,33 @@ public struct KiroraOptions: Sendable {
     /// the SDK's. Tracking from inside it is refused.
     public var beforeSend: (@Sendable (BeforeSendEvent) throws -> BeforeSendEvent?)?
 
+    /// In-app messages and the inbox. On by default, following the workspace's setting;
+    /// ``KiroraInAppOptions/off`` turns them off in this app.
+    public var inApp: KiroraInAppOptions
+
+    /// Schemes an in-app message's links may open besides `https`, such as `exampleapp` or
+    /// `mailto`. `http`, `javascript`, `data`, `file`, `blob`, `content` and `intent` are
+    /// refused even when listed. A link with another scheme isn't opened, and the actions
+    /// after it don't run.
+    public var linkSchemes: [String]
+
+    /// `true` lets messages with custom HTML show here, in a sandboxed web view that loads
+    /// only HTTPS images and fonts. Without it, such a message is reported `unsupported`.
+    /// The app's developer decides, not the dashboard.
+    public var allowCustomHtml: Bool
+
+    /// Called on the main thread when a message runs an app action, such as opening the
+    /// app's chat. Without it the action fails, the SDK writes to its debug log, and the
+    /// message stays open unless it closes itself.
+    public var handleInAppAction: (@MainActor @Sendable (KiroraInAppAction) -> Void)?
+
     /// Kirora's address, for staging or a private deployment, without a path: the SDK
     /// adds its own. Defaults to `https://api.kirora.io`.
     public var apiUrl: String
+
+    /// Restyles Kirora's inbox button and panel, over the workspace's theme. Change it
+    /// later with ``Kirora/setInboxTheme(_:)``.
+    public var inboxTheme: KiroraInboxTheme?
 
     public init(
         clientKey: String,
@@ -71,8 +95,18 @@ public struct KiroraOptions: Sendable {
         logLevel: LogLevel = .error,
         handleDeepLink: (@MainActor @Sendable (URL) -> Bool)? = nil,
         apiUrl: String = "https://api.kirora.io",
-        beforeSend: (@Sendable (BeforeSendEvent) throws -> BeforeSendEvent?)? = nil
+        beforeSend: (@Sendable (BeforeSendEvent) throws -> BeforeSendEvent?)? = nil,
+        inApp: KiroraInAppOptions = KiroraInAppOptions(),
+        linkSchemes: [String] = [],
+        allowCustomHtml: Bool = false,
+        handleInAppAction: (@MainActor @Sendable (KiroraInAppAction) -> Void)? = nil,
+        inboxTheme: KiroraInboxTheme? = nil
     ) {
+        self.inboxTheme = inboxTheme
+        self.inApp = inApp
+        self.linkSchemes = linkSchemes
+        self.allowCustomHtml = allowCustomHtml
+        self.handleInAppAction = handleInAppAction
         self.beforeSend = beforeSend
         self.handleDeepLink = handleDeepLink
         self.clientKey = clientKey

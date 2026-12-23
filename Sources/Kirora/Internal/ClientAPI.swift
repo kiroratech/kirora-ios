@@ -11,18 +11,25 @@ protocol HTTPTransport: Sendable {
 /// A request still unanswered after this is abandoned and treated as a network failure.
 let requestTimeoutSeconds: Double = 30
 
-struct URLSessionTransport: HTTPTransport {
-    static let session: URLSession = {
+extension URLSessionConfiguration {
+    /// Kirora's calls: nothing cached, no cookies, and these timeouts.
+    static func kirora(idle: Double, total: Double) -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.default
-        // Both: idle and in total, so a body that stops arriving can't hold a call open.
-        configuration.timeoutIntervalForRequest = requestTimeoutSeconds
-        configuration.timeoutIntervalForResource = requestTimeoutSeconds
+        configuration.timeoutIntervalForRequest = idle
+        configuration.timeoutIntervalForResource = total
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false
-        return URLSession(configuration: configuration)
-    }()
+        return configuration
+    }
+}
+
+struct URLSessionTransport: HTTPTransport {
+    // Both: idle and in total, so a body that stops arriving can't hold a call open.
+    static let session = URLSession(
+        configuration: .kirora(idle: requestTimeoutSeconds, total: requestTimeoutSeconds)
+    )
 
     /// Cancelling the calling task cancels the request.
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
@@ -40,9 +47,10 @@ struct URLSessionTransport: HTTPTransport {
                     }
                 }
                 task.withLock { $0 = dataTask }
-                dataTask.resume()
                 // Cancelled before the task existed: the handler below found nothing to cancel.
+                // Checked before it starts, so nothing of it is sent.
                 if Task.isCancelled { dataTask.cancel() }
+                dataTask.resume()
             }
         } onCancel: {
             task.current?.cancel()
@@ -63,6 +71,8 @@ final class ClientAPI: Sendable {
     private let clientKey: String
     private let identity: Identity
     private let transport: HTTPTransport
+    /// For the in-app stream, whose body is read as it arrives.
+    private let streams: StreamTransport
     /// Keeps one workspace's stored state apart from another's in the same app.
     let namespace: String
     /// Why `apiUrl` can't be used, if it can't. Creating the client never throws.
@@ -72,8 +82,12 @@ final class ClientAPI: Sendable {
     /// Told when Kirora refuses a user's token for good, even after a refresh.
     let onTokenRefused = Locked<(@Sendable (SignedInUser) -> Void)?>(nil)
 
-    init(clientKey: String, apiUrl: String, identity: Identity, transport: HTTPTransport, sdk: String = sdkName) {
+    init(
+        clientKey: String, apiUrl: String, identity: Identity, transport: HTTPTransport,
+        streams: StreamTransport = URLSessionStreamTransport.shared, sdk: String = sdkName
+    ) {
         self.sdk = sdk
+        self.streams = streams
         self.clientKey = clientKey
         self.identity = identity
         self.transport = transport
@@ -96,7 +110,9 @@ final class ClientAPI: Sendable {
 
     /// Sends as `user`, or whoever is signed in now. On a 401 it asks for a fresh token
     /// once and repeats the call, but never as a different user. Returns the answer's
-    /// `data`, or nil for 204.
+    /// `data`, or nil for 204; with `whole`, the answer itself, `meta` and all. `mayStillSend`
+    /// is asked just before each try, as a fresh token can take a while to come: once it says
+    /// no, nothing more is sent, and this throws `CancellationError`.
     @discardableResult
     func request(
         _ method: String,
@@ -104,12 +120,61 @@ final class ClientAPI: Sendable {
         query: [URLQueryItem] = [],
         body: (any Encodable & Sendable)? = nil,
         as requestedUser: SignedInUser? = nil,
-        refreshing: Bool = true
+        refreshing: Bool = true,
+        whole: Bool = false,
+        within limit: Double? = nil,
+        mayStillSend: @escaping @Sendable () -> Bool = { true }
     ) async throws -> JSONValue? {
         guard let baseURL else { throw KiroraError(urlProblem ?? "apiUrl is not an address") }
         guard let user = requestedUser ?? identity.user else {
             throw KiroraError("call identify() with a user token first")
         }
+        let request = try makeRequest(baseURL, method, path, query, body)
+        return try await asUser(user, refreshing: refreshing) { token in
+            guard mayStillSend() else { throw CancellationError() }
+            // `limit` is for Kirora's answer alone, not for a fresh token.
+            guard let limit else { return try await self.send(request, authorization: "Bearer \(token)", whole: whole) }
+            return try await withTimeout(seconds: limit) {
+                try await self.send(request, authorization: "Bearer \(token)", whole: whole)
+            }
+        }
+    }
+
+    /// Opens `path` as a stream of server-sent events, as `user`, and answers its body as it
+    /// arrives. A refusal is thrown as `request` throws one, with a fresh token tried once
+    /// on a 401.
+    func openStream(
+        _ path: String, body: any Encodable & Sendable, as user: SignedInUser, idleTimeout: Double
+    ) async throws -> AsyncThrowingStream<Data, Error> {
+        guard let baseURL else { throw KiroraError(urlProblem ?? "apiUrl is not an address") }
+        var request = try makeRequest(baseURL, "POST", path, [], body)
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        request.timeoutInterval = idleTimeout
+        return try await asUser(user, refreshing: true) { [request] token in
+            var authorized = request
+            authorized.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            let (response, body) = try await self.streams.open(authorized)
+            guard (200..<300).contains(response.statusCode) else {
+                // A refusal's own words: an error answer is small, so it's read whole. Its
+                // status counts even if its words can't be read, so a 401 still refreshes.
+                var data = Data()
+                do {
+                    for try await chunk in body {
+                        data.append(chunk)
+                        if data.count > 64 * 1024 { break }
+                    }
+                } catch {}
+                throw apiError(response, data)
+            }
+            return body
+        }
+    }
+
+    /// Makes `call` with `user`'s token. If Kirora refuses it (401), asks for a fresh token
+    /// once and makes the call again, but never as a different user.
+    private func asUser<Result>(
+        _ user: SignedInUser, refreshing: Bool, _ call: (String) async throws -> Result
+    ) async throws -> Result {
         // Refused with nothing to replace it: nothing goes as them again, app opens and
         // device registration included, until identify() signs in with a new token. A
         // detachment goes on with the device's secret instead.
@@ -119,10 +184,11 @@ final class ClientAPI: Sendable {
                 message: "Kirora refused the user's token; call identify() with a new one"
             )
         }
-        let request = try makeRequest(baseURL, method, path, query, body)
         let sentToken = user.token
         do {
-            return try await send(request, token: sentToken, as: user)
+            let result = try await call(sentToken)
+            user.confirm()
+            return result
         } catch let refused as KiroraApiError where refused.status == 401 && refreshing {
             // Kirora refused the token: get a fresh one, once, and try again with it. (A
             // detachment doesn't: it uses the outgoing user's token as captured.)
@@ -138,7 +204,9 @@ final class ClientAPI: Sendable {
                 throw tokenRefused(refused, as: user)
             }
             do {
-                return try await send(request, token: freshToken, as: user)
+                let result = try await call(freshToken)
+                user.confirm()
+                return result
             } catch let again as KiroraApiError where again.status == 401 {
                 throw tokenRefused(again, as: user)
             }
@@ -153,14 +221,6 @@ final class ClientAPI: Sendable {
         return refusal
     }
 
-    /// One call; Kirora's answer to it is `user`'s token accepted. A 401 is thrown like any
-    /// other refusal, with Kirora's own code and message.
-    private func send(_ template: URLRequest, token: String, as user: SignedInUser) async throws -> JSONValue? {
-        let answer = try await send(template, authorization: "Bearer \(token)")
-        user.confirm()
-        return answer
-    }
-
     /// A call made with the device's secret (`Authorization: Device`), for detaching a
     /// registration with no user token held: no user, so no refresh.
     @discardableResult
@@ -172,7 +232,9 @@ final class ClientAPI: Sendable {
         return try await send(request, authorization: "Device \(deviceSecret)")
     }
 
-    private func send(_ template: URLRequest, authorization: String) async throws -> JSONValue? {
+    /// One call with `authorization`. A 401 is thrown like any other refusal, with Kirora's
+    /// own code and message.
+    private func send(_ template: URLRequest, authorization: String, whole: Bool = false) async throws -> JSONValue? {
         var request = template
         request.setValue(authorization, forHTTPHeaderField: "Authorization")
         let (data, response) = try await transport.send(request)
@@ -180,7 +242,8 @@ final class ClientAPI: Sendable {
             throw apiError(response, data)
         }
         if response.statusCode == 204 || data.isEmpty { return nil }
-        return (try? JSONDecoder().decode(JSONValue.self, from: data))?["data"]
+        let answer = try? JSONValue.parse(data)
+        return whole ? answer : answer?["data"]
     }
 
     private func makeRequest(
@@ -203,7 +266,7 @@ final class ClientAPI: Sendable {
 }
 
 private func apiError(_ response: HTTPURLResponse, _ data: Data) -> KiroraApiError {
-    let error = (try? JSONDecoder().decode(JSONValue.self, from: data))?["error"]
+    let error = (try? JSONValue.parse(data))?["error"]
     // `errors`: `{ in?, field, code, message }` for each field a 400 refused.
     var fields: [(part: String?, field: String)] = []
     if case .array(let fieldErrors)? = error?["errors"] {

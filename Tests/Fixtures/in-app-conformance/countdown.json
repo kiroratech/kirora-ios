@@ -1,0 +1,55 @@
+[
+  {
+    "case": "required",
+    "component": {
+      "type": "countdown",
+      "endsAt": "2027-01-01T00:00:00.000Z",
+      "labels": {
+        "days": "days",
+        "hours": "hours",
+        "minutes": "minutes",
+        "seconds": "seconds"
+      }
+    }
+  },
+  {
+    "case": "every-property",
+    "component": {
+      "type": "countdown",
+      "id": "sale-ends",
+      "endsAt": "2027-01-01T00:00:00.000Z",
+      "units": ["days", "hours", "minutes"],
+      "labels": {
+        "days": "days",
+        "hours": "hours",
+        "minutes": "minutes",
+        "seconds": "seconds"
+      },
+      "atZero": "dismiss",
+      "textColor": "text",
+      "fontFamily": "Georgia",
+      "fontSize": 32,
+      "fontWeight": "bold",
+      "lineHeight": 1.2,
+      "letterSpacing": 1,
+      "textTransform": "uppercase",
+      "textDecoration": "none",
+      "align": "center"
+    }
+  },
+  {
+    "case": "variant-seconds-only",
+    "component": {
+      "type": "countdown",
+      "endsAt": "2027-01-01T00:00:00.000Z",
+      "units": ["seconds"],
+      "labels": {
+        "days": "días",
+        "hours": "horas",
+        "minutes": "minutos",
+        "seconds": "segundos"
+      },
+      "atZero": "hide"
+    }
+  }
+]

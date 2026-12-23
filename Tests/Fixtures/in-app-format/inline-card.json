@@ -1,0 +1,56 @@
+{
+  "format": "1.0",
+  "messageId": "card-copy-1",
+  "dispatchId": "card",
+  "revision": 1,
+  "priority": 5,
+  "expiresAt": "2026-12-31T00:00:00Z",
+  "language": "ar",
+  "direction": "rtl",
+  "display": { "mode": "inline", "placementId": "home_top", "dismissible": true },
+  "pageRules": { "include": [{ "platform": "any", "value": "Home" }] },
+  "theme": {
+    "colors": {
+      "background": { "light": "#FFFFFF", "dark": "#1C1C1E" },
+      "text": { "light": "#111111", "dark": "#F2F2F2" },
+      "accent": { "light": "#2950D9", "dark": "#7C9BFF" },
+      "buttonText": { "light": "#FFFFFF", "dark": "#0B0B0B" }
+    }
+  },
+  "steps": [
+    {
+      "id": "card",
+      "root": {
+        "type": "row",
+        "id": "card-row",
+        "label": "Open the spring sale",
+        "gap": 12,
+        "padding": 12,
+        "borderRadius": 12,
+        "actions": [{ "type": "openUrl", "url": "myapp://sale/spring" }],
+        "children": [
+          {
+            "type": "image",
+            "src": "https://cdn.example.com/spring.png",
+            "width": 400,
+            "height": 400,
+            "displayWidth": 64,
+            "decorative": true
+          },
+          {
+            "type": "column",
+            "width": "fill",
+            "children": [
+              { "type": "text", "variant": "heading", "text": "Spring sale" },
+              {
+                "type": "text",
+                "spans": [{ "text": "Up to " }, { "text": "30% off", "bold": true }],
+                "maxLines": 2
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

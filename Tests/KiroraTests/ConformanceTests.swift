@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Kirora
+@_spi(Wrapper) @testable import Kirora
 
 // The shared conformance cases of the client SDK interface (`sdk-interface.md`, "Shared
 // conformance cases"), and the 14 and 16 November additions they cover.
@@ -586,6 +586,86 @@ struct PushStatusTests {
         #expect(app.server.requests.filter { $0.method == "PUT" }.count == 1)
     }
 
+    @Test func pushTurnedOffDuringASlowSignInHoldsAfterARestart() async throws {
+        let app = TestApp()
+        try await app.start(push: .enabled).identify(userToken("A"))
+        // Restarted. The sign-in never gets its token, and the app closes meanwhile.
+        let slow = app.start(fetchUserToken: {
+            await sleep(seconds: 30)
+            return userToken("A")
+        }, push: .enabled)
+        _ = slow.startIdentify()
+        _ = slow.startSetPushEnabled(false)
+        #expect(app.stored(StorageKeys.pushDisabled) != nil)
+        #expect(deletes(app) == 0)
+        slow.destroy()
+        // The next start finishes it, before anyone signs in.
+        let kirora = app.start(push: .enabled)
+        app.lifecycle.fire(.launched)
+        #expect(await eventually { deletes(app) == 1 })
+        try await kirora.identify(userToken("A"))
+        #expect(await kirora.getPushStatus() == .disabled)
+        #expect(app.server.requests.filter { $0.method == "PUT" }.count == 1)
+        #expect(deletes(app) == 1)
+    }
+
+    @Test func aSignInFinishesAPushTurnOffTheAppClosedDuring() async throws {
+        let app = TestApp()
+        try await app.start(push: .enabled).identify(userToken("A"))
+        app.store.set("1", for: app.scopedKey(StorageKeys.pushDisabled))
+        let kirora = app.start(push: .enabled)
+        try await kirora.identify(userToken("B"))
+        #expect(await eventually { deletes(app) == 1 })
+        #expect(app.server.requests.filter { $0.method == "PUT" }.count == 1)
+        #expect(await kirora.getPushStatus() == .disabled)
+    }
+
+    /// Turned off by a user who never registered: the last user's registration goes, by the
+    /// device's secret.
+    @Test func turningPushOffDetachesAnEarlierUsersRegistration() async throws {
+        let app = TestApp()
+        try await app.start(push: .enabled).identify(userToken("A"))
+        app.push.status.withLock { $0 = .notDetermined }
+        let kirora = app.start(push: .enabled)
+        try await kirora.identify(userToken("B"))
+        #expect(app.server.requests.filter { $0.method == "PUT" }.count == 1)
+        await kirora.setPushEnabled(false)
+        let detached = app.server.requests.filter { $0.method == "DELETE" }
+        #expect(detached.count == 1)
+        #expect(detached.first?.headers["Authorization"]?.hasPrefix("Device ") == true)
+    }
+
+    @Test(arguments: [false, true]) func theLastOfTwoQuickPushChoicesWins(last: Bool) async throws {
+        let app = TestApp()
+        let kirora = app.start(push: .enabled)
+        try await kirora.identify(userToken("u"))
+        let first = kirora.startSetPushEnabled(!last), second = kirora.startSetPushEnabled(last)
+        await first.value
+        await second.value
+        #expect(await kirora.getPushStatus() == (last ? .enabled : .disabled))
+        // Kirora heard the same thing last.
+        let heard = app.server.requests.filter { $0.path.contains("/devices/") && ["PUT", "DELETE"].contains($0.method) }
+        #expect(heard.last?.method == (last ? "PUT" : "DELETE"))
+    }
+
+    @Test func pushTurnedOffDuringARegistrationDetachesIt() async throws {
+        let app = TestApp()
+        let registering = Locked(false)
+        app.server.answer { request in
+            guard request.method == "PUT", request.path.contains("/devices/") else { return nil }
+            registering.withLock { $0 = true }
+            return FakeAnswer(status: 200, body: .object(["data": .object(["lastSeenAt": .string("2027-01-01T00:00:00.000Z")])]), delay: 0.2)
+        }
+        let kirora = app.start(push: .enabled)
+        let signIn = kirora.startIdentify(userToken("u"))
+        #expect(await eventually { registering.current })
+        let off = kirora.startSetPushEnabled(false)
+        try await signIn.value
+        await off.value
+        #expect(await eventually { deletes(app) == 1 })
+        #expect(await kirora.getPushStatus() == .disabled)
+    }
+
     @Test func turningPushOnRegistersWithoutPrompting() async throws {
         let app = TestApp()
         let kirora = app.start(push: .enabled)
@@ -935,11 +1015,39 @@ struct ReviewFixTests {
         #expect(Set(bEvents.compactMap { $0["context"]?["sessionId"]?.stringValue }).count == 1)
     }
 
+    /// A refused batch waits for a fresh token as consent is withdrawn, and given again or not.
+    @Test(arguments: [false, true]) func aBatchWaitingForATokenIsNotSentOnceConsentIsWithdrawn(givenAgain: Bool) async throws {
+        let app = TestApp()
+        let old = userToken("u", issuedAt: 1_799_999_100)
+        let fetching = Locked(false), fetched = Locked(false)
+        app.server.answer { $0.path == "/client/v1/events/batch" && $0.token == old ? FakeAnswer(status: 401, body: nil) : nil }
+        let kirora = app.start(fetchUserToken: {
+            fetching.withLock { $0 = true }
+            while !fetched.current { await sleep(seconds: 0.01) }
+            return userToken("u")
+        }, trackSessions: false)
+        try await kirora.identify(old)
+        kirora.track("Before")
+        let flushing = Task { await kirora.flush() }
+        #expect(await eventually { fetching.current })
+        kirora.setTrackingConsent(false)
+        if givenAgain {
+            kirora.setTrackingConsent(true)
+            kirora.track("After")
+        }
+        fetched.withLock { $0 = true }
+        await flushing.value
+        await kirora.flush()
+        // Only the try that was refused, before the withdrawal.
+        #expect(app.server.batches.filter { $0.eventNames.contains("Before") }.map(\.token) == [old])
+        #expect(app.server.sentEventNames.contains("After") == givenAgain)
+    }
+
     @Test func aLateCancelFromAnEarlierRefusalLeavesTheGrantsSendAlone() async throws {
         let server = FakeKirora()
         server.answer { $0.path == "/client/v1/events/batch" ? FakeAnswer(status: 503, body: nil, delay: 0.2) : nil }
         let identity = Identity(fetchUserToken: nil)
-        try await identity.signIn(token: userToken("u")) {}
+        try await identity.startSignIn(token: userToken("u")) {}.value
         let api = ClientAPI(clientKey: "kirora_pk_test", apiUrl: "https://api.test.kirora.io", identity: identity, transport: server)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("kirora-cancel-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -960,6 +1068,7 @@ struct ReviewFixTests {
     @Test func aBeforeSendWaitingOnAnotherTrackingThreadDoesNotFreeze() async throws {
         let app = TestApp()
         let otherTracked = DispatchSemaphore(value: 0)
+        let heardOther = Locked(false)
         let client = Locked<Kirora?>(nil)
         let kirora = app.start(trackSessions: false, beforeSend: { event in
             guard event.name == "First" else { return event }
@@ -968,15 +1077,14 @@ struct ReviewFixTests {
                 client.current?.track("Second")
                 otherTracked.signal()
             }
-            _ = otherTracked.wait(timeout: .now() + 2)
+            // Frozen, the other thread can't track, and this times out.
+            heardOther.withLock { $0 = otherTracked.wait(timeout: .now() + 5) == .success }
             return event
         })
         client.withLock { $0 = kirora }
         try await kirora.identify(userToken("u"))
-        let started = Date()
         kirora.track("First")
-        // Frozen, it would wait out the hook's 2 seconds; a busy machine may take over 1.
-        #expect(Date().timeIntervalSince(started) < 1.5)
+        #expect(heardOther.current)
         await kirora.flush()
         #expect(Set(app.server.sentEventNames) == ["First", "Second"])
         client.withLock { $0 = nil }
@@ -1366,23 +1474,26 @@ struct LaunchIOTests {
     @Test func aSlowStateFileNeverHoldsUpTheAppAtLaunch() async throws {
         let app = TestApp()
         let url = app.directory.appendingPathComponent("slow-state.json")
-        // The file's queue busy for 300ms before its first read.
+        // The file's queue held busy until the client exists: a client that waited for it
+        // would only be let go by the timeout.
+        let created = DispatchSemaphore(value: 0)
+        let readWaitedOut = Locked(false)
         let file = PersistentFile(url: url, onError: { _ in })
-        file.readSoon { _ in Thread.sleep(forTimeInterval: 0.3) }
+        file.readSoon { _ in readWaitedOut.withLock { $0 = created.wait(timeout: .now() + 5) == .timedOut } }
         let environment = KiroraEnvironment(
             transport: app.server, store: FileKeyValueStore(file: file), refusals: MemoryKeyValueStore(),
             eventsFile: { _ in PersistentFile(url: app.directory.appendingPathComponent("slow-events.json"), onError: { _ in }) },
             lifecycle: LaunchingLifecycle(), pushPlatform: app.push, tokens: app.tokens, deviceInfo: app.deviceInfo,
             timing: app.timing, tokenTimeout: 30, now: { Date() }, installPushIntegration: { _ in }
         )
-        let started = Date()
         let kirora = Kirora(
             options: KiroraOptions(clientKey: "kirora_pk_test", logLevel: .none, apiUrl: "https://api.test.kirora.io"),
             environment: environment
         )
-        #expect(Date().timeIntervalSince(started) < 0.15)
+        created.signal()
         // The launch is still handled, once the file is read: its visit begins.
         #expect(await eventually { kirora.getState().sessionId != nil })
+        #expect(!readWaitedOut.current)
         kirora.destroy()
     }
 }

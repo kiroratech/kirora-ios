@@ -19,7 +19,7 @@ import Foundation
 public final class Kirora: @unchecked Sendable {
     private let options: KiroraOptions
     private let log: Log
-    private let identity: Identity
+    let identity: Identity
     private let api: ClientAPI
     private let store: KeyValueStore
     private let queue: EventQueue
@@ -30,6 +30,14 @@ public final class Kirora: @unchecked Sendable {
     /// Internal, for tests.
     let push: PushRegistrar
     private let appOpens: AppOpens
+    /// In-app messages; nil when they're off, or nothing can draw them.
+    let inApp: InAppController?
+    /// What in-app messages left on the device when they were last on, while they're off.
+    let inAppLeftovers: InAppLeftovers?
+    /// The app's in-app and inbox listeners.
+    let inAppListeners: InAppListeners
+    /// The screen the app last named, and the placements and elements on it.
+    let inAppScene: InAppScene
     private let lifecycle: AppLifecycleSource
     private let lifecycleEvents: LifecycleEvents
     private let releaseDeviceId: DeviceIdRelease
@@ -42,6 +50,8 @@ public final class Kirora: @unchecked Sendable {
     private let adoption = Locked<(user: SignedInUser, keys: Set<String>)?>(nil)
     /// Logouts, one after another.
     private let logouts = InTurn()
+    /// Push choices, one after another, so the last one made is the one Kirora keeps.
+    private let pushConsents = InTurn()
 
     /// Starts the client. Never throws and never blocks the app's launch: a bad option is
     /// logged, and the client then sends nothing.
@@ -64,7 +74,7 @@ public final class Kirora: @unchecked Sendable {
         )
         api = ClientAPI(
             clientKey: options.clientKey, apiUrl: options.apiUrl,
-            identity: identity, transport: environment.transport
+            identity: identity, transport: environment.transport, streams: environment.streams
         )
         if let problem = api.urlProblem { log.error(problem) }
         if let apiUrl = api.apiUrl {
@@ -112,12 +122,65 @@ public final class Kirora: @unchecked Sendable {
             consent: consent, log: log, timing: environment.timing,
             trackSessions: options.trackSessions, now: environment.now
         )
+        let listeners = InAppListeners(linkSchemes: options.linkSchemes, log: log)
+        listeners.setTheme(options.inboxTheme)
+        inAppListeners = listeners
+        inAppScene = environment.inAppScene
+        // The client, for the in-app actions: set once it exists.
+        let client = WeakBox<Kirora>()
+        if options.inApp.enabled, let presenter = environment.inAppPresenter, api.urlProblem == nil {
+            let files = environment.inAppFiles(api.namespace)
+            let consent = self.consent
+            let reports = InAppReports(
+                api: api, identity: identity, file: files.reports, log: log,
+                timing: environment.inAppTiming, trackingAllowed: { consent.allowed }
+            )
+            let tracker = self.tracker, push = self.push
+            var hooks = ClientInAppActions.Hooks(
+                linkSchemes: options.linkSchemes, handleDeepLink: options.handleDeepLink,
+                handleInAppAction: options.handleInAppAction,
+                track: { name, properties in tracker.track(name, properties: properties) },
+                requestPush: { await push.requestPermission() == .granted },
+                recordMarketingConsent: { user in
+                    guard let client = client.value, !client.destroyed else { return }
+                    do { try await client.pushConsents.run { try await client.sendPushConsent(true, as: user) } } catch { log.error("Marketing consent not recorded", error) }
+                },
+                signedIn: { [identity] in identity.user },
+                log: log
+            )
+            environment.inAppSystem(&hooks)
+            var deps = InApp.Dependencies(
+                api: api, presenter: presenter, file: files.state, reports: reports,
+                log: log, timing: environment.inAppTiming
+            )
+            deps.allowed = InAppAllowed(html: options.allowCustomHtml, push: options.push != nil)
+            deps.scene = environment.inAppScene
+            deps.startPaused = options.inApp.startPaused
+            deps.signal = { listeners.signal($0) }
+            deps.inboxChanged = { listeners.inboxChanged($0, unreadCount: $1, hasMore: $2, look: $3) }
+            deps.inboxStatus = { listeners.inboxStatusChanged($0) }
+            deps.actions = ClientInAppActions(hooks)
+            deps.pushUnasked = { await push.status() == .unanswered }
+            deps.visit = { tracker.visitNumber }
+            deps.session = { tracker.currentSessionId }
+            deps.appVersion = { [deviceInfo = environment.deviceInfo] in deviceInfo.appVersion() }
+            inApp = InAppController(InApp(deps))
+            inAppLeftovers = nil
+        } else {
+            inApp = nil
+            let files = environment.inAppFiles(api.namespace)
+            inAppLeftovers = InAppLeftovers(file: files.state, reports: InAppReports(
+                api: api, identity: identity, file: files.reports, log: log,
+                timing: environment.inAppTiming, trackingAllowed: { false }
+            ))
+        }
         lifecycle = environment.lifecycle
         lifecycleEvents = LifecycleEvents(store: store, deviceInfo: environment.deviceInfo)
         // A sign-in Kirora never accepted gives back the events it adopted.
-        let queue = self.queue, adoption = self.adoption
+        let tracker = self.tracker, adoption = self.adoption
         api.onTokenRefused.withLock { hook in
-            hook = { user in
+            // Weak: the tracker leads back to `api`, which keeps this.
+            hook = { [weak tracker] user in
                 guard !user.confirmed,
                       let adopted = adoption.withLock({ current -> Set<String>? in
                           guard current?.user === user else { return nil }
@@ -125,7 +188,7 @@ public final class Kirora: @unchecked Sendable {
                           return current?.keys
                       })
                 else { return }
-                queue.release(adopted, owner: user.subject)
+                tracker?.giveBack(adopted, adoptedBy: user)
             }
         }
 
@@ -138,16 +201,18 @@ public final class Kirora: @unchecked Sendable {
         // checks the same answer.
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self else { return }
-            if self.tracker.forget(if: { self.consent.refused }) {
-                self.appOpens.forget()
-                self.releaseDeviceId.ifUnneeded(registered: self.push.registered)
-            }
+            if self.tracker.forget(if: { self.consent.refused }) { self.forgetTracked() }
             // A detachment the app ended before Kirora confirmed.
             let push = self.push
             Task { await push.resumeDetachment() }
         }
         if push.enabled { environment.installPushIntegration(log) }
         deepLinkHandler.withLock { $0 = options.handleDeepLink }
+        client.set(self)
+        if inApp != nil {
+            inAppClient.set(self)
+            NotificationCenter.default.post(name: inAppClientChanged, object: nil)
+        }
         lifecycle.start { [weak self] event in self?.handle(event) }
     }
 
@@ -167,12 +232,16 @@ public final class Kirora: @unchecked Sendable {
     ///   one too, and ``KiroraError`` itself with no token and no `fetchUserToken`, or an
     ///   `apiUrl` that isn't an address. A push registration that fails is logged.
     public func identify(_ userToken: String? = nil) async throws {
-        guard !destroyed else { return }
-        if let problem = api.urlProblem { throw KiroraError(problem) }
-        do {
-            try await identity.signIn(token: userToken) { [weak self] in try await self?.onSignedIn() }
-        } catch {
-            throw asKiroraError(error)
+        try await startIdentify(userToken, after: nil).value
+    }
+
+    /// ``identify(_:)``, called before this returns; it first waits for `earlier`, if any.
+    func startIdentify(_ userToken: String?, after earlier: Task<Void, Never>?) -> Task<Void, Error> {
+        guard !destroyed else { return Task {} }
+        if let problem = api.urlProblem { return Task { throw KiroraError(problem) } }
+        let signIn = identity.startSignIn(token: userToken, after: earlier) { [weak self] in try await self?.onSignedIn() }
+        return Task {
+            do { try await signIn.value } catch { throw asKiroraError(error) }
         }
     }
 
@@ -183,14 +252,15 @@ public final class Kirora: @unchecked Sendable {
     /// can't be reached, the SDK keeps trying to detach the device in the background, and
     /// the user is forgotten all the same.
     public func logout() async {
-        // One at a time, each after the last, with its own deadline: a logout's wait for a
-        // sign-in is its own.
-        try? await logouts.run { await self.logOut(by: Date().addingTimeInterval(self.logoutWait)) }
+        await beginLogout().value
     }
 
-    private func logOut(by deadline: Date) async {
-        guard !destroyed else { return }
-        let identity = self.identity
+    /// The logouts called so far, for what must come after them.
+    var logoutsUnderWay: Task<Void, Never>? { logouts.latest }
+
+    /// ``logout()``, begun before this returns: what's tracked next is the next user's.
+    func beginLogout() -> Task<Void, Never> {
+        guard !destroyed else { return Task {} }
         // Events waiting for a sign-in may be the outgoing user's, signed in to the SDK or
         // not (an app that restored its own session): never the next user's. Held now, for
         // a sign-in already under way at most, so what's tracked during the logout, or a
@@ -198,16 +268,31 @@ public final class Kirora: @unchecked Sendable {
         // Nothing tracked from now on joins whoever is signed in, or whoever a sign-in under
         // way signs in: it waits for the next user. An identify() made during the logout
         // comes after it, and stays.
-        let (current, signIn, call) = tracker.holdWaitingEvents(beginningLogout: identity.beginLogout)
-        if let current { tracker.endSession(ownedBy: current.subject) }
+        let logout = tracker.beginLogout()
+        // One at a time, each after the last, with its own deadline: a logout's wait for a
+        // sign-in is its own.
+        let turn = logouts.start { await self.finish(logout, by: Date().addingTimeInterval(self.logoutWait)) }
+        return Task { _ = try? await turn.value }
+    }
+
+    private func finish(_ logout: Identity.Logout, by deadline: Date) async {
+        guard !destroyed else { return }
+        let identity = self.identity
         // Otherwise that sign-in's push registration could land after the detachment.
-        let signInSettled = await finish(by: deadline) { _ = try? await signIn?.value }
+        let signInSettled = await finish(by: deadline) { _ = try? await logout.signIn?.value }
         // Still waiting for its token: it never signs anyone in now, so it can't bring the
         // user back after this logout. Whoever is signed in is signed out as usual.
-        if !signInSettled { identity.abandonSignIn(call) }
-        let signedIn = identity.leavingUser
-        // Dropped once a sign-in under way has had its chance to adopt them.
-        tracker.releaseHeldEvents(forgettingOnlyOnSignedInVisits: signedIn == nil)
+        if !signInSettled { identity.abandonSignIn(logout.call) }
+        let signedIn = identity.leavingUser(in: logout)
+        // Dropped once a sign-in under way has had its chance to adopt them. If it signed no
+        // one in, they were still tracked as its user's, so never the next one's.
+        tracker.releaseHeldEvents(of: logout, forgettingOnlyOnSignedInVisits: signedIn == nil && !logout.isSignInUnderWay)
+        // Their messages leave the screen first, as on the web, so none shows while the
+        // logout waits below; their inbox and unsent in-app reports go too. A sign-in during
+        // the logout starts them again, after this. With nobody signed in, what the last
+        // user left goes.
+        await inApp?.run(.signOut(subject: signedIn?.subject), until: deadline)
+        inAppLeftovers?.signedOut()
         guard let user = signedIn else {
             // Nobody signed in (the app restored its own session after a relaunch): the
             // device's last registration is still detached, by its device secret.
@@ -270,6 +355,7 @@ public final class Kirora: @unchecked Sendable {
             return
         }
         tracker.track(name, properties: converted)
+        inApp?.post(.event(name, converted))
     }
 
     /// Tracks `Screen Viewed` with the screen's name, as your app calls it: `Checkout`.
@@ -277,6 +363,9 @@ public final class Kirora: @unchecked Sendable {
     public func trackScreenView(_ name: String) {
         guard !destroyed else { return }
         tracker.track(screenViewedEvent, properties: ["name": .string(name)])
+        // In-app messages go by the screen the app names (format 4.4 on mobile).
+        inAppScene.setScreen(name)
+        inApp?.post(.event(screenViewedEvent, ["name": .string(name)]))
     }
 
     /// The user's answer, for ``KiroraOptions/requireTrackingConsent``. Remembered on the
@@ -286,15 +375,23 @@ public final class Kirora: @unchecked Sendable {
         let newlyAllowed = consent.answer(granted)
         if !granted {
             tracker.forget()
-            appOpens.forget()
+            forgetTracked()
+            inApp?.post(.trackingWithdrawn)
             let delivery = self.delivery
             Task { await delivery.cancelIfDisallowed() }
-            releaseDeviceId.ifUnneeded(registered: push.registered)
         }
         guard newlyAllowed, !destroyed else { return }
         // Catch up on the visit we skipped while waiting for consent, and send what waited.
         tracker.noteActivity()
         Task { await delivery.flush() }
+    }
+
+    /// What tracking left besides the events, once the user has refused it.
+    private func forgetTracked() {
+        appOpens.forget()
+        inApp?.reports.forgetTracking()
+        inAppLeftovers?.trackingWithdrawn()
+        releaseDeviceId.ifUnneeded(registered: push.registered)
     }
 
     /// Shows iOS's notification prompt, then registers the device if the user allows it.
@@ -322,10 +419,21 @@ public final class Kirora: @unchecked Sendable {
     /// ``logout()``'s is), and while it holds, ``identify(_:)`` doesn't register the device.
     /// `true` registers it again if notifications are already allowed, never prompting; so
     /// does ``requestPushPermission()`` answered ``PushPermission/granted``. Never fails.
+    ///
+    /// The choice is saved at once, before a sign-in under way finishes. Of several quick
+    /// calls, the last one wins.
     public func setPushEnabled(_ enabled: Bool) async {
-        guard !destroyed else { return }
-        await identity.settled()
-        await push.setEnabled(enabled)
+        await beginSetPushEnabled(enabled).value
+    }
+
+    /// ``setPushEnabled(_:)``, saved before this returns.
+    func beginSetPushEnabled(_ enabled: Bool) -> Task<Void, Never> {
+        guard !destroyed else { return Task {} }
+        push.choose(enabled)
+        return Task {
+            await identity.settled()
+            await push.followChoice()
+        }
     }
 
     /// Records the user's consent to marketing pushes, as your app asked them. The
@@ -335,18 +443,33 @@ public final class Kirora: @unchecked Sendable {
     ///   for its refusal or a server error, ``UserTokenError``, or ``KiroraError`` itself when
     ///   it couldn't be reached or nobody is signed in. Ask again later.
     public func setPushConsent(_ granted: Bool) async throws {
-        await identity.settled()
-        guard !destroyed else { return }
-        let user = identity.user
-        do {
-            try await Identity.$callerHearsFailures.withValue(true) {
-                try await api.request("PUT", "/push-consent", body: JSONValue.object(["granted": .bool(granted)]))
+        try await beginSetPushConsent(granted).value
+    }
+
+    /// ``setPushConsent(_:)``, whose choice it is fixed before this returns.
+    func beginSetPushConsent(_ granted: Bool) -> Task<Void, Error> {
+        guard !destroyed else { return Task {} }
+        let finding = identity.startFindingUser()
+        return pushConsents.start {
+            let user = await finding.value
+            guard !self.destroyed else { return }
+            guard let user else { throw KiroraError("push consent not recorded: nobody is signed in") }
+            do {
+                try await self.sendPushConsent(granted, as: user)
+            } catch {
+                throw asKiroraError(error)
             }
-        } catch {
-            throw asKiroraError(error)
+        }
+    }
+
+    /// Records `user`'s choice with their token, whoever is signed in by then. Only in its
+    /// turn, by ``pushConsents``.
+    fileprivate func sendPushConsent(_ granted: Bool, as user: SignedInUser) async throws {
+        try await Identity.$callerHearsFailures.withValue(true) {
+            try await api.request("PUT", "/push-consent", body: JSONValue.object(["granted": .bool(granted)]), as: user)
         }
         // The user's choice, for getState(): kept only while they're the one signed in.
-        if let user, identity.user?.subject == user.subject {
+        if identity.user?.subject == user.subject {
             store.setJSON(RecordedPushConsent(user: user.subject, granted: granted), for: StorageKeys.pushConsent)
         }
     }
@@ -405,6 +528,7 @@ public final class Kirora: @unchecked Sendable {
         lifecycle.stop()
         appOpens.destroy()
         push.stop()
+        inApp?.post(.destroy)
         stopObservingTokens()
         let delivery = self.delivery
         Task { await delivery.destroy() }
@@ -440,6 +564,10 @@ public final class Kirora: @unchecked Sendable {
         }
         let delivery = self.delivery
         Task { await delivery.flush() }
+        // Before push registration, which may be slow or fail: another user's messages go at
+        // once, so nothing of theirs shows to this one.
+        if let user { inApp?.post(leaving ? .leaving(subject: user.subject) : .start(user)) }
+        user?.arriving.open()
         do {
             // identify() throws a token failure here itself.
             try await Identity.$callerHearsFailures.withValue(true) { try await push.register() }
@@ -458,6 +586,7 @@ public final class Kirora: @unchecked Sendable {
             tracker.noteActivity()
             if options.trackAppLifecycle { tracker.trackAll(lifecycleEvents.launch) }
             appOpens.appCameToForeground()
+            inApp?.post(.foreground)
         case .foreground:
             identity.appCameToForeground()
             tracker.noteActivity()
@@ -466,6 +595,7 @@ public final class Kirora: @unchecked Sendable {
                 tracker.track(name, properties: properties)
             }
             appOpens.appCameToForeground()
+            inApp?.post(.foreground)
             // Notices notifications turned off in Settings, and refreshes a day-old registration.
             push.registerInBackground()
             // A signed-out user's device still to detach: tried now, not at its backoff.
@@ -475,21 +605,27 @@ public final class Kirora: @unchecked Sendable {
             if options.trackAppLifecycle { tracker.track(applicationBackgroundedEvent, properties: [:]) }
             tracker.keepSessionAlive(writeNow: true)
             appOpens.appWentToBackground()
+            // The stream is open only in the foreground.
+            inApp?.post(.background)
             // The last chance to send, and to detach a signed-out user's device, before iOS
             // suspends the app: nothing retries while it's suspended.
-            let delivery = self.delivery, push = self.push, queue = self.queue
+            let delivery = self.delivery, push = self.push, queue = self.queue, inApp = self.inApp
             lifecycle.runInBackground("Kirora flush") {
                 async let detached: Void = push.retryDetachmentsNow()
+                async let reported: Void? = inApp?.reports.flush()
                 await delivery.flush()
                 await detached
-                // The one file whose writes are spaced out.
+                _ = await reported
+                // The files whose writes are spaced out.
                 await queue.writesDone()
+                await inApp?.writesDone()
             }
         case .keepAlive:
             tracker.keepSessionAlive()
             appOpens.touchVisit()
         case .online:
             Task { await self.flush() }
+            inApp?.post(.online)
             // Retries a push registration that failed offline.
             push.registerInBackground()
         }
@@ -526,6 +662,33 @@ struct KiroraEnvironment {
     var logoutWait: Double = 5
     var now: @Sendable () -> Date
     var installPushIntegration: (Log) -> Void
+    /// The in-app stream's transport.
+    var streams: StreamTransport = URLSessionStreamTransport.shared
+    /// Draws in-app messages. Without one, in-app messages are off: no stream is opened.
+    var inAppPresenter: InAppPresenter?
+    /// A workspace's in-app files: the held messages, and the reports waiting to go.
+    var inAppFiles = inAppFiles(in: StorageLocation.directory(), onError: { _ in })
+    var inAppTiming = InAppTiming()
+    var inAppScene = InAppScene.shared
+    /// Fills in what in-app actions do on the device: open a link, copy, ask for a review.
+    var inAppSystem: (inout ClientInAppActions.Hooks) -> Void = { _ in }
+
+    /// The in-app files for each workspace, in `directory`.
+    static func inAppFiles(
+        in directory: URL, onError: @escaping @Sendable (Error) -> Void
+    ) -> (String) -> (state: PersistentFile, reports: PersistentFile) {
+        { namespace in
+            (
+                // A connect sends many messages at once: one rewrite a second at most, and
+                // at once before the app is suspended.
+                PersistentFile(
+                    url: directory.appendingPathComponent("in-app-\(fileSafe(namespace)).json"),
+                    writeSpacing: 1, onError: onError
+                ),
+                PersistentFile(url: directory.appendingPathComponent("in-app-reports-\(fileSafe(namespace)).json"), onError: onError)
+            )
+        }
+    }
 
     /// The app's `state.json`, shared by every client, and readable before any exists.
     static func liveStateStore(onError: @escaping @Sendable (Error) -> Void = { _ in }) -> FileKeyValueStore {
@@ -541,7 +704,17 @@ struct KiroraEnvironment {
         let platform: PushPlatform = UIKitPushPlatform()
         let installPushIntegration: (Log) -> Void = { PushIntegration.install(log: $0) }
         readDeviceScreen()
+        let inAppPresenter: InAppPresenter? = UIKitInAppPresenter()
+        let inAppSystem: (inout ClientInAppActions.Hooks) -> Void = { hooks in
+            hooks.wrapperDeepLink = { wrapperCallbacks.current.deepLink }
+            hooks.openSystem = { openPushLink($0) }
+            hooks.giveBackKey = { giveBackKey(from: InAppWindow.lastKey) }
+            hooks.copy = { copyToClipboard($0) }
+            hooks.requestReview = { requestStoreReview() }
+        }
         #else
+        let inAppPresenter: InAppPresenter? = nil
+        let inAppSystem: (inout ClientInAppActions.Hooks) -> Void = { _ in }
         let lifecycle: AppLifecycleSource = NoLifecycle()
         let platform: PushPlatform = UnsupportedPushPlatform()
         let installPushIntegration: (Log) -> Void = { _ in }
@@ -565,7 +738,10 @@ struct KiroraEnvironment {
             timing: DeliveryTiming(),
             tokenTimeout: 30,
             now: { Date() },
-            installPushIntegration: installPushIntegration
+            installPushIntegration: installPushIntegration,
+            inAppPresenter: inAppPresenter,
+            inAppFiles: inAppFiles(in: directory, onError: onError),
+            inAppSystem: inAppSystem
         )
     }
 }

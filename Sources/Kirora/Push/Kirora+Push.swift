@@ -93,7 +93,7 @@ extension Kirora {
             let handleDeepLink = deepLinkHandler.current
             if await MainActor.run(body: { handleDeepLink?(url) == true }) { return }
             if await wrapperOpenedLink(url) { return }
-            await MainActor.run { openPushLink(url, handleDeepLink: nil) }
+            _ = await MainActor.run { openPushLink(url) }
         })
         let data = UncheckedSendable(wrapperData(request.content.userInfo))
         let actionIdentifier = response.actionIdentifier

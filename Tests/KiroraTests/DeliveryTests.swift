@@ -357,7 +357,7 @@ struct DeliveryTests {
         let identity = Identity(fetchUserToken: nil)
         let api = ClientAPI(clientKey: "kirora_pk_test", apiUrl: "not a url", identity: identity, transport: server)
         #expect(api.urlProblem != nil)
-        try await identity.signIn(token: userToken("user-1")) {}
+        try await identity.startSignIn(token: userToken("user-1")) {}.value
         await #expect(throws: KiroraError.self) { try await api.request("GET", "/push-app") }
         #expect(server.requests.isEmpty)
     }

@@ -87,6 +87,14 @@ enum StorageKeys {
     static func appOpens(_ namespace: String) -> String { "app-opens:\(namespace)" }
 }
 
+/// One entry of a stored list, or nil if it can't be read: a bad entry loses only itself.
+struct Lenient<Value: Decodable>: Decodable {
+    let value: Value?
+    init(from decoder: Decoder) throws {
+        value = try? Value(from: decoder)
+    }
+}
+
 /// Where the SDK's files live: `Application Support/io.kirora.sdk/`, left out of iCloud
 /// and iTunes backups so a restored phone gets a `device.id` of its own.
 enum StorageLocation {
@@ -221,6 +229,17 @@ final class PersistentFile: @unchecked Sendable {
         queue.sync { readAgain() }
     }
 
+    /// Deletes a file that can't be read, and tells its owner it's empty: what it holds must
+    /// not stay. If it can't be deleted either, it stays unreadable. Waits for it: never on
+    /// the app's own thread.
+    func deleteIfUnreadable() {
+        queue.sync {
+            guard failures.current.io else { return }
+            do { try FileManager.default.removeItem(at: url) } catch { onError(error) }
+            readAgain()
+        }
+    }
+
     /// On the queue.
     private func readAgain() {
         guard failures.current.io else { return }
@@ -275,7 +294,7 @@ final class PersistentFile: @unchecked Sendable {
             return pending != nil
         }
         if scheduled { return }
-        let wait = lastWrite.current + writeSpacing - ProcessInfo.processInfo.systemUptime
+        let wait = lastWrite.current + writeSpacing - uptime()
         if wait > 0 {
             queue.asyncAfter(deadline: .now() + wait) { [self] in writePending() }
         } else {
@@ -286,7 +305,7 @@ final class PersistentFile: @unchecked Sendable {
     /// On the queue: writes the latest state asked for, if a write is pending.
     private func writePending() {
         guard let latest = pending.take() else { return }
-        lastWrite.withLock { $0 = ProcessInfo.processInfo.systemUptime }
+        lastWrite.withLock { $0 = uptime() }
         let data: Data?
         do {
             data = try latest()
@@ -335,12 +354,6 @@ final class PersistentFile: @unchecked Sendable {
         var directory = directory
         try directory.setResourceValues(values)
     }
-}
-
-/// A reference that doesn't keep its object alive.
-private final class Weak<Value: AnyObject>: @unchecked Sendable {
-    weak var value: Value?
-    init(_ value: Value) { self.value = value }
 }
 
 /// One instance per file in the process, while any client holds it: each instance keeps the

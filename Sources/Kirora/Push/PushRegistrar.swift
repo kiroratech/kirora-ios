@@ -314,23 +314,31 @@ final class PushRegistrar: @unchecked Sendable {
         case .notDetermined: return .unanswered
         case .authorized: break
         }
-        await turns.done()
+        await turns.latest?.value
         return currentRegistration != nil ? .enabled : .disabled
     }
 
-    /// The device's own push choice, kept on the device for whoever signs in. Off detaches
-    /// it from the user signed in now (retried as logout's is); on registers it again if
-    /// permission is already granted, never prompting.
-    func setEnabled(_ enabled: Bool) async {
+    /// Saves the device's own push choice, kept on the device for whoever signs in, before
+    /// it returns. ``followChoice()`` then does what it says.
+    func choose(_ enabled: Bool) {
         guard self.enabled else { return }
-        if enabled {
-            store.set(nil, for: StorageKeys.pushDisabled)
-            do { try await register() } catch { log.error("Push registration failed", error) }
-            return
-        }
-        store.set("1", for: StorageKeys.pushDisabled)
-        await detach(as: identity.user)
+        store.set(enabled ? nil : "1", for: StorageKeys.pushDisabled)
     }
+
+    /// Does what the latest choice says: of several made quickly, the last one wins. Off
+    /// detaches the device (retried as logout's is); on registers it again if permission is
+    /// already granted, never prompting.
+    func followChoice() async {
+        guard enabled else { return }
+        guard !isDisabled else { return await detachTurnedOff() }
+        do { try await register() } catch { log.error("Push registration failed", error) }
+    }
+
+    /// Detaches the device while its push is turned off, whoever's its registration is.
+    private func detachTurnedOff() async { await detach(as: nil, turnedOff: true) }
+
+    /// Push was turned off, but the app closed before the detachment began.
+    private var isTurnedOffStillAttached: Bool { isDisabled && record?.detaching == false }
 
     private var isDisabled: Bool { store.string(StorageKeys.pushDisabled) != nil }
 
@@ -357,8 +365,13 @@ final class PushRegistrar: @unchecked Sendable {
             log.debug("Push registration waits until the device's storage can be read")
             return
         }
-        guard !isDisabled else { return }
+        guard !isDisabled else {
+            if isTurnedOffStillAttached { await detachTurnedOff() }
+            return
+        }
         try await oneAtATime {
+            // Turned off while it waited its turn.
+            guard !self.isDisabled else { return }
             do {
                 try await self.register(as: user)
                 self.failedFor.withLock { if $0 === user { $0 = nil } }
@@ -385,14 +398,23 @@ final class PushRegistrar: @unchecked Sendable {
     /// registration, whoever's it is, by its device secret, the only way without the user's
     /// token; not that of whoever has signed in by the time it's read (an identify() during
     /// the logout). A token Kirora refused goes by the secret too.
-    func detach(as user: SignedInUser?, deadline: Date? = nil) async {
+    ///
+    /// `turnedOff`: for `setPushEnabled(false)`, the registration whoever's it is, as the user
+    /// signed in when it's theirs, unless push is back on by its turn.
+    func detach(as user: SignedInUser?, deadline: Date? = nil, turnedOff: Bool = false) async {
         guard !isStopped else { return }
         try? await oneAtATime {
             guard !self.isStopped, var record = self.record else { return }
-            // As `user`, only theirs; by the secret, not that of whoever is signed in now.
-            let isTheirs = user.map { $0.subject == record.userSubject }
-                ?? (record.userSubject != self.identity.user?.subject)
-            guard isTheirs else { return }
+            var user = user
+            if turnedOff {
+                guard self.isDisabled else { return }
+                user = self.identity.user.flatMap { $0.subject == record.userSubject ? $0 : nil }
+            } else {
+                // As `user`, only theirs; by the secret, not that of whoever is signed in now.
+                let isTheirs = user.map { $0.subject == record.userSubject }
+                    ?? (record.userSubject != self.identity.user?.subject)
+                guard isTheirs else { return }
+            }
             self.detachedThisRun.withLock { $0 = true }
             // No longer counts as registered; kept until Kirora confirms.
             if !record.detaching {
@@ -405,9 +427,12 @@ final class PushRegistrar: @unchecked Sendable {
     }
 
     /// A detachment left pending when the app last ended, retried with its device secret
-    /// until a day after it began. At launch, once the device's storage can be read.
+    /// until a day after it began; or one push was turned off for that never began. At
+    /// launch, once the device's storage can be read.
     func resumeDetachment() async {
-        guard enabled, !isStopped, store.isReadable(), record?.isResumable == true else { return }
+        guard enabled, !isStopped, store.isReadable() else { return }
+        if isTurnedOffStillAttached { return await detachTurnedOff() }
+        guard record?.isResumable == true else { return }
         try? await oneAtATime {
             guard !self.detachedThisRun.current, let record = self.record, record.isResumable else { return }
             let cleanup = self.cleanup(of: record, as: nil)
@@ -514,7 +539,7 @@ final class PushRegistrar: @unchecked Sendable {
             log.debug("Detaching with the device's secret: Kirora refused the user's token")
             cleanups.withLock { _ in cleanup.user = nil }
             await attemptInTurn(cleanup, deadline: deadline)
-        } catch let error as KiroraApiError where !error.isRetryable {
+        } catch let error as KiroraApiError where !error.mayPass {
             // Refused for good (e.g. the token, with no fresh one to be had). Kirora may
             // still have the device, so its record, and id, are kept.
             log.error("Couldn't detach this device from the user's pushes", error)

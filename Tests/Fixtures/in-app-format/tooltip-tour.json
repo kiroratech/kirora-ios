@@ -1,0 +1,141 @@
+{
+  "format": "1.0",
+  "messageId": "reports-tour-copy-1",
+  "dispatchId": "reports-tour",
+  "revision": 1,
+  "priority": 2,
+  "expiresAt": "2026-12-31T00:00:00Z",
+  "language": "en",
+  "direction": "ltr",
+  "display": {
+    "mode": "tooltip",
+    "elementId": "reports_nav",
+    "position": "end",
+    "spotlight": {
+      "padding": 8,
+      "borderRadius": 12,
+      "overlayColor": "#000000",
+      "overlayOpacity": 0.6
+    }
+  },
+  "theme": {
+    "colors": {
+      "background": {
+        "light": "#FFFFFF",
+        "dark": "#1C1C1E"
+      },
+      "text": {
+        "light": "#111111",
+        "dark": "#F2F2F2"
+      },
+      "accent": {
+        "light": "#2950D9",
+        "dark": "#7C9BFF"
+      },
+      "buttonText": {
+        "light": "#FFFFFF",
+        "dark": "#0B0B0B"
+      }
+    }
+  },
+  "pageRules": {
+    "include": [
+      {
+        "platform": "web",
+        "value": "^/app/(reports|dashboard)",
+        "match": "regex"
+      },
+      {
+        "platform": "ios",
+        "value": "Reports*"
+      }
+    ],
+    "exclude": [
+      {
+        "platform": "web",
+        "value": "/app/settings/*"
+      }
+    ],
+    "domains": ["app.example.com", "*.example.com"]
+  },
+  "animation": {
+    "enter": "fade",
+    "exit": "slide",
+    "step": "fade"
+  },
+  "progress": "text",
+  "steps": [
+    {
+      "id": "nav",
+      "root": {
+        "type": "column",
+        "gap": 8,
+        "padding": [12, 16, 12, 16],
+        "children": [
+          {
+            "type": "text",
+            "id": "nav-title",
+            "variant": "heading",
+            "text": "Reports have moved"
+          },
+          {
+            "type": "button",
+            "id": "nav-next",
+            "text": "Next",
+            "actions": [
+              {
+                "type": "goToStep",
+                "stepId": "export"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "export",
+      "target": {
+        "elementId": "export_button",
+        "position": "bottom"
+      },
+      "pageRules": {
+        "include": [
+          {
+            "platform": "web",
+            "value": "^/app/reports/\\d+$",
+            "match": "regex"
+          },
+          {
+            "platform": "android",
+            "value": "ReportDetail"
+          }
+        ]
+      },
+      "root": {
+        "type": "column",
+        "gap": 8,
+        "padding": [12, 16, 12, 16],
+        "children": [
+          {
+            "type": "text",
+            "id": "export-text",
+            "text": "Export any report from here."
+          },
+          {
+            "type": "button",
+            "id": "export-done",
+            "text": "Got it",
+            "actions": [
+              {
+                "type": "complete"
+              },
+              {
+                "type": "dismiss"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

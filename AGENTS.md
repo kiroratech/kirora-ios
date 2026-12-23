@@ -25,8 +25,14 @@ see the [README](README.md) instead.
 - `Sources/Kirora/Internal/`: identity and tokens, the API transport, the on-disk event
   queue, delivery (an actor), visits and the tracker, lifecycle.
 - `Sources/Kirora/Push/`: registration, app opens, tap handling, and the UIKit
-  integration (app-delegate swizzle, notification-center delegate proxy), which is the
-  only code behind `#if canImport(UIKit)`.
+  integration (app-delegate swizzle, notification-center delegate proxy).
+- `Sources/Kirora/InApp/`: in-app messages and the inbox. The stream, Confirm, reports,
+  the message model and its checks, answers, the display's state machine and the public
+  API are plain Swift, tested on macOS. `InApp/UIKit/` draws them: components,
+  presenter windows, the HTML sandbox, video, placements, tooltip elements and the inbox
+  panel. `InAppPresenterUIKit.swift` runs a message on screen, `InAppMessageFrame.swift`
+  draws what it's in, and `InAppTooltipPlacer.swift` keeps a tooltip by its element. With
+  `Push/`'s integration, it's the only code behind `#if canImport(UIKit)`.
 - `Sources/KiroraNotificationService/`: the extension helper.
 - `Sources/Kirora/Wrapper/`: what wrapper SDKs (React Native, Flutter) call, as
   `@_spi(Wrapper)`; not for apps.
@@ -35,7 +41,8 @@ see the [README](README.md) instead.
   instead, compiled into their own module, so its file names must stay unique (a test
   checks); see `docs/wrappers.md`.
 - `Tests/KiroraTests/`: swift-testing, against a fake Kirora (`Support.swift`). UIKit is
-  behind protocols (`AppLifecycleSource`, `PushPlatform`), so the tests run on macOS.
+  behind protocols (`AppLifecycleSource`, `PushPlatform`, `InAppPresenter`,
+  `InAppDrawing`), so the tests run on macOS.
 
 ## Before finishing
 
