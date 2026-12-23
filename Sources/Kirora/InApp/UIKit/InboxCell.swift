@@ -200,8 +200,8 @@ final class InboxCell: UITableViewCell {
         // Unread rows are tinted with the accent.
         backgroundColor = message.read ? colors.background : colors.accent.withAlphaComponent(0.05)
         titleLabel.text = message.title
-        // Unread bold, read regular (the board).
-        titleLabel.font = colors.font(16, message.read ? .regular : .bold, .headline)
+        // Unread bold, read medium (the board's 700 and 500).
+        titleLabel.font = colors.font(16, message.read ? .medium : .bold, .headline)
         bodyLabel.font = colors.font(15, .regular, .subheadline)
         timeLabel.font = colors.font(13, .regular, .footnote)
         titleLabel.textColor = colors.text
