@@ -20,13 +20,16 @@ final class InAppHTMLView: UIView, WKNavigationDelegate, WKScriptMessageHandler,
     """
 
     /// The document's height, for a component without one: where its lowest element ends, as
-    /// `scrollHeight` is never less than the view's own height. It goes with whether only the
-    /// view's height has just changed.
+    /// `scrollHeight` is never less than the view's own height. What a closed `<details>` or a
+    /// clipping box hides takes no room. It goes with whether only the view's height has just
+    /// changed.
     private static let heightReport = """
     addEventListener("load",function(){var r=false,w=innerWidth,e=document.documentElement,\
-    s=function(){var h=0;document.querySelectorAll("*").forEach(function(n){\
-    h=Math.max(h,n.getBoundingClientRect().bottom+scrollY)});\
-    webkit.messageHandlers.kirora.postMessage({kind:"height",height:Math.min(e.scrollHeight,Math.ceil(h)),resized:r})};s();\
+    m=function(n){var h=n.getBoundingClientRect().bottom+scrollY;\
+    if(n===e||n===document.body||getComputedStyle(n).overflowY==="visible"&&(n.tagName!=="DETAILS"||n.open))\
+    for(var c=n.firstElementChild;c;c=c.nextElementSibling)h=Math.max(h,m(c));return h},\
+    s=function(){\
+    webkit.messageHandlers.kirora.postMessage({kind:"height",height:Math.min(e.scrollHeight,Math.ceil(m(e))),resized:r})};s();\
     addEventListener("resize",function(){r=w===(w=innerWidth);\
     requestAnimationFrame(function(){setTimeout(function(){r=false})})});\
     if(window.ResizeObserver)new ResizeObserver(s).observe(e)});
