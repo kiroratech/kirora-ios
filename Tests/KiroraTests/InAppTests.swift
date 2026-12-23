@@ -85,7 +85,7 @@ struct InAppStreamTests {
         #expect(request.headers["Accept"] == "text/event-stream")
         #expect(request.token == userToken("u1"))
         #expect(request.body?["sdk"] == .object([
-            "platform": .string("ios"), "sdkVersion": .string(sdkVersion), "format": .string("1.0"), "placements": .array([]),
+            "platform": .string("ios"), "sdkVersion": .string(sdkIdentity.current.releaseVersion), "format": .string("1.0"), "placements": .array([]),
             "app": .object(["platform": .string("ios"), "version": .string("2.4.0")]),
         ]))
         #expect(request.body?["stateVersion"] == nil)
@@ -97,7 +97,7 @@ struct InAppStreamTests {
         app.deviceInfo.appVersion = { version }
         _ = try await signedIn(app)
         let stream = try #require(await app.server.stream(0))
-        #expect(stream.request.body?["sdk"]?["sdkVersion"] == .string(sdkVersion))
+        #expect(stream.request.body?["sdk"]?["sdkVersion"] == .string(sdkIdentity.current.releaseVersion))
         #expect(stream.request.body?["sdk"]?["app"] == nil)
     }
 

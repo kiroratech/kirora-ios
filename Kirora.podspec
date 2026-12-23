@@ -5,7 +5,7 @@
 # release's git tag; a test checks the three agree.
 Pod::Spec.new do |s|
   s.name             = 'Kirora'
-  s.version          = '0.1.0'
+  s.version          = '0.2.0-beta.1'
   s.summary          = 'Kirora for iOS: events, sessions, consent, push, in-app messages and the inbox for signed-in users.'
   s.homepage         = 'https://github.com/kiroratech/kirora-ios'
   s.license          = { :type => 'MIT', :file => 'LICENSE' }

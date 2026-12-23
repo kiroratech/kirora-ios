@@ -2,7 +2,7 @@ import Foundation
 import os.log
 
 /// The version sent in `Kirora-SDK`. Bumped on release.
-let sdkVersion = "0.1.0"
+let sdkVersion = "0.2.0-beta.1"
 /// What `Kirora-SDK` says: this SDK, or a wrapper that set its own (``KiroraWrapper/setSDK(name:version:)``).
 var sdkName: String { sdkIdentity.current.header }
 
