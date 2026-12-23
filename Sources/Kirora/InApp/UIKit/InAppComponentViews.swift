@@ -73,8 +73,9 @@ final class InAppComponentBuilder {
     /// or stack, what's first inside makes the room; one that can be tapped does so whole,
     /// as does a badge, `over` a stack's picture. A row across the picture keeps its width,
     /// and what's in it makes the room; so does a row or column with a background that's
-    /// first in a stack, `filling` it.
-    private func keptClear(_ component: Component, gap: CGFloat, centred: Bool = false, over: Bool = false, filling: Bool = false, draw: () -> UIView) -> UIView {
+    /// first in a stack, `filling` it. `hugs`: its column leaves it as wide as what it
+    /// holds, so one with a background makes room whole, like a badge.
+    private func keptClear(_ component: Component, gap: CGFloat, centred: Bool = false, over: Bool = false, filling: Bool = false, hugs: Bool = false, draw: () -> UIView) -> UIView {
         switch component.kind {
         case .row(let row) where filling && row.box.isDrawn:
             underCloseGap = gap
@@ -83,7 +84,7 @@ final class InAppComponentBuilder {
             contentUnderClose.append(ContentUnderClose(view: view, holder: holder, gap: gap, place: .under))
             return holder
         case .column(let column) where filling && column.box.isDrawn: underCloseGap = gap
-        case .column(let column) where column.actions == nil && !(over && column.isBadge): underCloseGap = gap
+        case .column(let column) where column.actions == nil && !((over || hugs) && column.isBadge): underCloseGap = gap
         case .row(let row) where over && row.asksToFill && row.box.isDrawn: underCloseGap = gap
         case .stack: underCloseGap = gap
         default: return clearOfClose(draw(), component, gap: gap, centred: centred, over: over)
@@ -192,7 +193,7 @@ final class InAppComponentBuilder {
             guard axis == .vertical else { return (inRow(child), child) }
             guard let gapUnderClose, top == nil, index == 0 else { return (arranged(child, in: container, clears: false), child) }
             let gap = container.children.count > 1 ? CGFloat(container.gap) : gapUnderClose
-            return (keptClear(child, gap: gap, centred: container.align == .center) { arranged(child, in: container, clears: true) }, child)
+            return (keptClear(child, gap: gap, centred: container.align == .center, hugs: container.align != .stretch && child.hugsWithNoWidth) { arranged(child, in: container, clears: true) }, child)
         }
         func inRow(_ child: Component) -> UIView {
             let drawn = view(child, parentAxis: axis)
@@ -233,7 +234,7 @@ final class InAppComponentBuilder {
         if axis == .vertical {
             for (child, component) in children {
                 // A column's children stretch unless told otherwise.
-                if container.align != .stretch, fills(component) {
+                if container.align != .stretch, fills(component), !component.hugsWithNoWidth {
                     child.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
                 }
                 // Likewise down a column: most children have no height of their own, so
@@ -1567,6 +1568,28 @@ extension Component {
     fileprivate var asksToFill: Bool {
         switch kind {
         case .row(let container), .column(let container): return container.asksToFill
+        default: return false
+        }
+    }
+
+    /// A row or column that says no `width`, and whose contents all have their own: a column
+    /// that doesn't stretch its children leaves it that wide, as the web does.
+    fileprivate var hugsWithNoWidth: Bool {
+        switch kind {
+        case .row(let container), .column(let container): return container.width == .fill && hugsContent
+        default: return false
+        }
+    }
+
+    /// Whether all it holds has a width of its own: a video or a progress bar has none.
+    private var hugsContent: Bool {
+        switch kind {
+        case .text: return true
+        case .button(let button): return button.width != .fill
+        case .image(let image): if case .fixed = image.displayWidth { return true } else { return false }
+        case .row(let container), .column(let container):
+            // One that scrolls sideways has no width of its own: it shows what fits its column.
+            return !container.asksToFill && !container.scrollable && container.children.allSatisfy(\.hugsContent)
         default: return false
         }
     }

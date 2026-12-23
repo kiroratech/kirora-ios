@@ -133,10 +133,12 @@ final class InAppMessageFrame {
             wide,
         ])
         if mode == .fullscreen { content.widthAnchor.constraint(lessThanOrEqualToConstant: 560).isActive = true }
-        // As tall as the content, up to what the frame allows; then it scrolls. A full
-        // screen's fills it, its last buttons at the bottom.
+        // As tall as the content, up to what the frame allows; then it scrolls. Weaker than
+        // anything in the content resists being squashed (750, or 749 in a holder), or a
+        // label would give up its height rather than the message scroll. A full screen's
+        // fills it, its last buttons at the bottom.
         let fit = scroll.heightAnchor.constraint(equalTo: content.heightAnchor)
-        fit.priority = mode == .fullscreen ? .defaultLow - 10 : .defaultHigh
+        fit.priority = mode == .fullscreen ? .defaultLow - 10 : .defaultLow + 10
         fit.isActive = true
         if mode.interrupts {
             footerRule.backgroundColor = style.divider

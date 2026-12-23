@@ -61,9 +61,9 @@ public struct KiroraOptions: Sendable {
     public var inApp: KiroraInAppOptions
 
     /// Schemes an in-app message's links may open besides `https`, such as `exampleapp` or
-    /// `mailto`, as registered on the app's source in Kirora. `http`, `javascript`, `data`,
-    /// `file`, `blob`, `content` and `intent` are refused even when listed. A link with
-    /// another scheme isn't opened, and the actions after it don't run.
+    /// `mailto`. `http`, `javascript`, `data`, `file`, `blob`, `content` and `intent` are
+    /// refused even when listed. A link with another scheme isn't opened, and the actions
+    /// after it don't run.
     public var linkSchemes: [String]
 
     /// `true` lets messages with custom HTML show here, in a sandboxed web view that loads

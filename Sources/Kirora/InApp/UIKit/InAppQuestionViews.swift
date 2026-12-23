@@ -180,6 +180,7 @@ final class InAppChoiceView: InAppQuestionView {
                 let button = optionButton(option, mark: false)
                 if picker.style == .emoji { button.symbol = index < faces.count ? faces[index] : option.label }
                 row.addArrangedSubview(button)
+                if picker.style == .stars, index > 0 { button.widthAnchor.constraint(equalTo: row.arrangedSubviews[0].widthAnchor).isActive = true }
             }
             row.addArrangedSubview(UIView())
             column.addArrangedSubview(row)
@@ -356,7 +357,10 @@ final class OptionButton: InAppButton {
         layer.cornerRadius = CGFloat(style.theme.borderRadius)
         switch kind {
         case .stars:
-            widthAnchor.constraint(equalToConstant: 48).isActive = true
+            // Less on a narrow screen, where the row shares its width equally.
+            let wide = widthAnchor.constraint(equalToConstant: 48)
+            wide.priority = .required - 1
+            wide.isActive = true
             heightAnchor.constraint(equalToConstant: 48).isActive = true
         case .scale:
             // Placed by its row, on one line: a number too wide for its cell is made smaller.
@@ -409,10 +413,11 @@ final class OptionButton: InAppButton {
     /// the end.
     private func insets() -> UIEdgeInsets {
         if kind == .scale { return UIEdgeInsets(top: 12, left: 2, bottom: 12, right: 2) }
+        // The 36 point star sits in the middle of its 48.
+        if kind == .stars { return .zero }
         let start: CGFloat = markView == nil ? (kind == .chips ? 16 : 8) : 16 + 22 + 12
         let end: CGFloat = detailLabel.map { 32 + $0.intrinsicContentSize.width } ?? (kind == .chips ? 16 : markView == nil ? 8 : 16)
-        let vertical: CGFloat = kind == .stars ? 0 : 12
-        return style.insets(top: vertical, start: start, bottom: vertical, end: end)
+        return style.insets(top: 12, start: start, bottom: 12, end: end)
     }
 
     /// The detail's width follows the text size.
@@ -439,9 +444,8 @@ final class OptionButton: InAppButton {
         var attributes = style.attributes(textStyle, size: size, weight: .regular, lineHeight: 22.0 / 16, color: textStyle.textColor != nil && !filled ? style.color(textStyle.textColor) ?? color : color)
         if kind == .scale { attributes = attributes.onOneLine }
         if kind == .stars {
-            // A 36 point star: outlined in the border colour, or filled with the accent.
-            let configuration = UIImage.SymbolConfiguration(pointSize: 30, weight: .light)
-            setImage(UIImage(systemName: chosen ? "star.fill" : "star", withConfiguration: configuration), for: .normal)
+            // Outlined in the border colour, or filled with the accent.
+            setImage(chosen ? filledStar : emptyStar, for: .normal)
             tintColor = chosen ? style.accent : style.border
             setAttributedTitle(nil, for: .normal)
         } else {
@@ -469,6 +473,31 @@ final class OptionButton: InAppButton {
         refreshColors()
         accessibilityTraits = chosen ? [.button, .selected] : .button
     }
+}
+
+@MainActor private let emptyStar = star(filled: false)
+@MainActor private let filledStar = star(filled: true)
+
+/// The star every Kirora SDK draws, in its button's tint: a 24 by 24 path drawn at 36, its
+/// line 1.5 wide before scaling, with round corners. Chosen or not, it's the same shape.
+@MainActor
+private func star(filled: Bool) -> UIImage {
+    UIGraphicsImageRenderer(size: CGSize(width: 36, height: 36)).image { context in
+        context.cgContext.scaleBy(x: 1.5, y: 1.5)
+        let points: [(CGFloat, CGFloat)] = [
+            (12, 2.5), (14.94, 8.46), (21.5, 9.41), (16.75, 14.04), (17.87, 20.58),
+            (12, 17.5), (6.13, 20.58), (7.25, 14.04), (2.5, 9.41), (9.06, 8.46),
+        ]
+        let path = UIBezierPath()
+        path.move(to: CGPoint(x: points[0].0, y: points[0].1))
+        for point in points.dropFirst() { path.addLine(to: CGPoint(x: point.0, y: point.1)) }
+        path.close()
+        path.lineWidth = 1.5
+        path.lineJoinStyle = .round
+        UIColor.black.set()
+        path.stroke()
+        if filled { path.fill() }
+    }.withRenderingMode(.alwaysTemplate)
 }
 
 /// A radio ring or a checkbox, drawn: 22 points (a checkbox question's 24), its edge 1.5 in
@@ -999,11 +1028,11 @@ final class InAppCheckboxView: InAppQuestionView {
         button.addSubview(mark)
         mark.leadingAnchor.constraint(equalTo: button.leadingAnchor).isActive = true
         button.onTap = { [weak self] in self?.toggle() }
-        button.accessibilityLabel = box.info.label
+        button.accessibilityLabel = spokenLabel
         row.addArrangedSubview(button)
         let label = InAppTextView(style: style)
         let base = style.attributes(box.info.style, size: 16, weight: .regular, lineHeight: 22.0 / 16, color: style.text)
-        let words = builder.spans(box.spans, text: box.info.label + (box.info.required ? " *" : ""), base: base, textStyle: box.info.style)
+        let words = builder.spans(box.spans, text: box.info.label, base: base, textStyle: box.info.style)
         label.set(words, maxLines: nil) { [weak self] actions in self?.display?.activate(self?.info.questionId ?? "checkbox", actions) }
         // A tap on the words ticks it, unless it's on a link.
         label.addGestureRecognizer(InAppTap(ignoring: { [weak label] in label?.hasLink(at: $0.location(in: label)) == true }) { [weak self] in
