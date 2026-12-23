@@ -94,7 +94,7 @@ final class InboxPanelController: UITableViewController {
         tryAgain.radius = 12
         tryAgain.contentEdgeInsets = UIEdgeInsets(top: 10, left: 20, bottom: 10, right: 20)
         tryAgain.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
-        tryAgain.onTap = { [weak self] in self?.client?.retryInbox() }
+        tryAgain.onTap = { [weak self] in self?.retry() }
         // Pulled down: a list that isn't current connects again; a live one already is.
         if previewing == nil {
             let refresh = UIRefreshControl()
@@ -104,7 +104,7 @@ final class InboxPanelController: UITableViewController {
         restyle()
         if let previewing {
             status = previewing.status
-            show(KiroraInboxChange(unreadCount: 0, messages: previewing.messages))
+            show(KiroraInboxState(unreadCount: 0, messages: previewing.messages))
         } else {
             listen(to: client)
         }
@@ -117,10 +117,11 @@ final class InboxPanelController: UITableViewController {
         self.client = client
         guard let listeners = client?.inAppListeners else {
             status = .off
-            return show(KiroraInboxChange(unreadCount: 0, messages: []), afresh: true)
+            return show(KiroraInboxState(unreadCount: 0, messages: []), afresh: true)
         }
         // As it is now, all at once; then each change.
         status = listeners.status
+        pageFailed = false
         show(listeners.inbox, afresh: true)
         listener = listeners.addInbox { [weak self] change in self?.show(change) }
         statusListener = listeners.watchInboxStatus { [weak self] status in self?.show(status) }
@@ -137,7 +138,10 @@ final class InboxPanelController: UITableViewController {
     private func show(_ status: InboxStatus) {
         guard status != self.status else { return }
         self.status = status
+        // Connected again: what didn't load is tried again.
+        if status == .ready { pageFailed = false }
         showBackground()
+        if messages.isEmpty { loadMore() }
         if status == .ready || status == .failed { endRefreshing() }
         onChange()
     }
@@ -216,8 +220,9 @@ final class InboxPanelController: UITableViewController {
         }
         let shown: InboxStateView?
         switch status {
-        // Every message loaded so far was deleted or expired: older ones are on their way.
-        case .ready where hasMore && !pageFailed: shown = loading
+        // Every message loaded so far was deleted or expired: older ones are on their way,
+        // or couldn't be loaded.
+        case .ready where hasMore, .offline where hasMore: shown = pageFailed ? failed : loading
         case .ready, .offline: shown = empty
         case .loading: shown = loading
         // Off: the panel closes at sign-out, so in-app messages were turned off.
@@ -230,6 +235,17 @@ final class InboxPanelController: UITableViewController {
     }
 
     private let tryAgain = InAppButton(type: .custom)
+
+    /// "Try again": the inbox, or, once it has arrived, the older messages that didn't load.
+    private func retry() {
+        guard status == .ready || status == .offline else {
+            client?.retryInbox()
+            return
+        }
+        pageFailed = false
+        showBackground()
+        loadMore()
+    }
 
     /// Above the list while the stream is down: the messages are the ones saved.
     private func showOfflineNote(_ show: Bool) {
@@ -277,10 +293,11 @@ final class InboxPanelController: UITableViewController {
     private var headerFittedFor: (CGFloat, UIContentSizeCategory)?
 
     /// `afresh`: every row is drawn again, so the times are up to date.
-    private func show(_ change: KiroraInboxChange, afresh: Bool = false) {
+    private func show(_ change: KiroraInboxState, afresh: Bool = false) {
         let before = messages
         messages = change.messages
         hasMore = change.hasMore
+        if before.isEmpty, !messages.isEmpty { pageFailed = false }
         if currentLook != shownLook {
             // The workspace's look arriving, or the app's theme changing, while open.
             restyle()
@@ -432,11 +449,13 @@ final class InboxPanelController: UITableViewController {
                 if self.listener != nil { self.loadMoreIfNearEnd() }
                 return
             }
-            // The list stays as it is: scrolling at the end after a moment tries again.
+            // The list stays as it is: scrolling at the end after a moment tries again. With
+            // no messages there's nothing to scroll: "Try again" stays until it's tapped, or
+            // the inbox connects again.
             self.pageFailed = true
             self.showBackground()
             await sleep(seconds: 2)
-            self.pageFailed = false
+            if !self.messages.isEmpty { self.pageFailed = false }
         }
     }
 
@@ -447,7 +466,7 @@ final class InboxPanelController: UITableViewController {
 
     /// Opens a message or one of its buttons. The panel closes if its link opened in the app,
     /// whose screen it would hide, and stays for one in the browser or another app.
-    private func open(_ message: KiroraInboxMessage, button: KiroraInboxMessageButton?) {
+    private func open(_ message: KiroraInboxMessage, button: KiroraInboxButtonType?) {
         guard let client else { return }
         Task { [weak self] in
             let openedInApp = await client.openInboxLink(message.messageId, button: button)

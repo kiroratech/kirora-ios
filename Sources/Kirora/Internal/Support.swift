@@ -227,7 +227,13 @@ final class InTurn: @unchecked Sendable {
     private let last = Locked<Task<Void, Never>?>(nil)
 
     func run(_ operation: @escaping @Sendable () async throws -> Void) async throws {
-        let mine: Task<Void, Error> = last.withLock { last in
+        try await start(operation).value
+    }
+
+    /// Gives `operation` its turn before returning.
+    @discardableResult
+    func start(_ operation: @escaping @Sendable () async throws -> Void) -> Task<Void, Error> {
+        last.withLock { last in
             let previous = last
             let task = Task {
                 await previous?.value
@@ -236,11 +242,10 @@ final class InTurn: @unchecked Sendable {
             last = Task { _ = try? await task.value }
             return task
         }
-        try await mine.value
     }
 
-    /// Waits for the operations asked for so far.
-    func done() async { await last.current?.value }
+    /// Ends once the operations asked for so far have; nil if there were none.
+    var latest: Task<Void, Never>? { last.current }
 }
 
 /// Opened once; until then, callers wait for it, each up to its own limit.

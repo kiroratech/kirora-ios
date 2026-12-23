@@ -24,11 +24,11 @@ public final class KiroraPlacementView: UIView {
     /// layout sets the view's frame.
     @_spi(Wrapper) public var onHeightChange: (@MainActor @Sendable (CGFloat) -> Void)? {
         didSet {
-            toldHeight = nil
+            reportedHeight = nil
             tellHeight()
         }
     }
-    private var toldHeight: CGFloat?
+    private var reportedHeight: CGFloat?
 
     /// What a message is drawn in.
     let messageHost = UIView()
@@ -92,8 +92,8 @@ public final class KiroraPlacementView: UIView {
         // Without a width of its own yet, a message has no height to tell.
         guard let onHeightChange, bounds.width > 0 || messageHost.subviews.isEmpty else { return }
         let height = measured ?? height(at: bounds.width)
-        guard height != toldHeight else { return }
-        toldHeight = height
+        guard height != reportedHeight else { return }
+        reportedHeight = height
         onHeightChange(height)
     }
 }
@@ -320,7 +320,7 @@ public final class KiroraInboxButtonView: UIControl {
         isAccessibilityElement = true
         accessibilityTraits = .button
         addTarget(self, action: #selector(tapped), for: .touchUpInside)
-        draw(KiroraInboxChange(unreadCount: 0, messages: []))
+        draw(KiroraInboxState(unreadCount: 0, messages: []))
         // On screen before the client was made, or the client replaced since.
         NotificationCenter.default.addObserver(self, selector: #selector(clientChanged), name: inAppClientChanged, object: nil)
     }
@@ -353,7 +353,7 @@ public final class KiroraInboxButtonView: UIControl {
         (client ?? inAppClient.value)?.openInbox()
     }
 
-    private func draw(_ change: KiroraInboxChange) {
+    private func draw(_ change: KiroraInboxState) {
         let look = client?.inAppListeners.look ?? .own
         // Light or dark as the app's inbox theme says: its badge's colours follow.
         overrideUserInterfaceStyle = Optional(look).interfaceStyle

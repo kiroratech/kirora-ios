@@ -91,13 +91,13 @@ struct InAppStyle {
     }
 
     /// The words of a text, button, label or list, as `style` and the variant set them.
-    func attributes(_ style: TextStyle, size: Double, weight: FontWeight, lineHeight: Double, color: UIColor, align: TextAlign = .start, lineBreak: NSLineBreakMode = .byWordWrapping) -> [NSAttributedString.Key: Any] {
+    func attributes(_ style: TextStyle, size: Double, weight: FontWeight, lineHeight: Double, color: UIColor, align: TextAlign = .start) -> [NSAttributedString.Key: Any] {
         let font = self.font(size: Double(style.fontSize ?? Int(size)), weight: style.fontWeight ?? weight, family: style.fontFamily)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineHeightMultiple = CGFloat(style.lineHeight ?? lineHeight) / 1.2
         paragraph.alignment = nsAlignment(align)
         paragraph.baseWritingDirection = rightToLeft ? .rightToLeft : .leftToRight
-        paragraph.lineBreakMode = lineBreak
+        paragraph.lineBreakMode = .byWordWrapping
         var attributes: [NSAttributedString.Key: Any] = [
             .font: font, .foregroundColor: self.color(style.textColor) ?? color, .paragraphStyle: paragraph,
         ]
@@ -118,6 +118,16 @@ struct InAppStyle {
         case .center: return .center
         case .end: return rightToLeft ? .left : .right
         }
+    }
+}
+
+extension [NSAttributedString.Key: Any] {
+    /// For a label that makes its words smaller to fit: their own paragraph style overrides
+    /// the label's, and words that wrap aren't made smaller.
+    var onOneLine: Self {
+        guard let paragraph = (self[.paragraphStyle] as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle else { return self }
+        paragraph.lineBreakMode = .byTruncatingTail
+        return merging([.paragraphStyle: paragraph]) { $1 }
     }
 }
 

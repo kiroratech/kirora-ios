@@ -10,12 +10,14 @@ final class InboxPanelWindow {
     private let panel: InboxPanelController
     private weak var client: Kirora?
     private var sceneClosed: NSObjectProtocol?
+    private var isClosing = false
 
     static func open(_ client: Kirora) {
         guard let window = InAppWindow.overApp() else { return }
         if let current {
-            guard current.window.windowScene !== window.windowScene else { return }
-            // Open in another of the app's windows (iPad, Mac): it moves to this one.
+            guard current.isClosing || current.window.windowScene !== window.windowScene else { return }
+            // Still sliding away, perhaps the last user's: it goes at once. Or open in another
+            // of the app's windows (iPad, Mac): it moves to this one.
             current.ended()
         }
         current = InboxPanelWindow(client, window)
@@ -44,6 +46,7 @@ final class InboxPanelWindow {
 
     private func close() {
         guard let root = window.rootViewController, root.presentedViewController != nil else { return ended() }
+        isClosing = true
         root.dismiss(animated: true) { self.ended() }
     }
 

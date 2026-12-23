@@ -38,7 +38,7 @@ struct InAppBackoff: Sendable {
     /// After a failure, nothing is tried before this.
     private var ownUntil = Date.distantPast
     /// Nor before this, which Kirora asked for, even when trying at once.
-    private var kiroraUntil = Date.distantPast
+    private var serverUntil = Date.distantPast
 
     init(first: Double, most: Double) {
         self.first = first
@@ -52,19 +52,19 @@ struct InAppBackoff: Sendable {
         next = min(next * 2, most)
         let wait = min(max(jittered, atLeast), maxWaitSeconds)
         ownUntil = Date().addingTimeInterval(wait)
-        kiroraUntil = atLeast > 0 ? ownUntil : .distantPast
+        serverUntil = atLeast > 0 ? ownUntil : .distantPast
         return wait
     }
 
     /// When the next try may be made; `waivingOwnDelay`, as when the device comes back
     /// online, only Kirora's wait holds.
     func notBefore(waivingOwnDelay: Bool) -> Date {
-        waivingOwnDelay ? kiroraUntil : ownUntil
+        waivingOwnDelay ? serverUntil : ownUntil
     }
 
     mutating func succeeded() {
         next = first
         ownUntil = .distantPast
-        kiroraUntil = .distantPast
+        serverUntil = .distantPast
     }
 }

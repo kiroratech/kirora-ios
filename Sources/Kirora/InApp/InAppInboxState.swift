@@ -70,13 +70,13 @@ struct InboxState: Sendable, Equatable {
 
     /// What Kirora said, or accepted, while entries were on their way from it: they may
     /// have been read from its database before.
-    private enum News: Equatable {
+    private enum InboxUpdate: Equatable {
         case read(String, Bool)
         case deleted(String)
         case readAll(sparing: Set<String>)
     }
 
-    private var kirora = Contents()
+    private var server = Contents()
     private var changes: [Change] = []
     private var shown = Contents()
 
@@ -93,7 +93,7 @@ struct InboxState: Sendable, Equatable {
     /// After a full Connect, the entries arriving before `ready`, which replace the rest,
     /// and the news since.
     private var incoming: [String: InboxEntry]?
-    private var newsSinceConnect: [News] = []
+    private var updatesSinceConnect: [InboxUpdate] = []
     /// A full Connect's entries are arriving: they're shown together, at `ready`.
     var receivingAll: Bool { incoming != nil }
     /// `GET /inbox`'s cursor for the older entries not held; nil when there are none.
@@ -101,20 +101,20 @@ struct InboxState: Sendable, Equatable {
     private(set) var nextCursor: String?
     /// A page is being fetched, and the news since it was asked for.
     private var fetching = false
-    private var newsSinceFetch: [News] = []
+    private var updatesSinceFetch: [InboxUpdate] = []
 
     init() {}
 
     init(_ snapshot: Snapshot) {
-        kirora.entries = Dictionary(snapshot.entries.map { ($0.messageId, $0) }, uniquingKeysWith: { $1 })
-        kirora.unreadCount = snapshot.unreadCount
+        server.entries = Dictionary(snapshot.entries.map { ($0.messageId, $0) }, uniquingKeysWith: { $1 })
+        server.unreadCount = snapshot.unreadCount
         look = snapshot.look
         nextCursor = snapshot.nextCursor
-        shown = kirora
+        shown = server
     }
 
     var snapshot: Snapshot {
-        Snapshot(entries: Array(kirora.entries.values), unreadCount: kirora.unreadCount, look: look, nextCursor: nextCursor)
+        Snapshot(entries: Array(server.entries.values), unreadCount: server.unreadCount, look: look, nextCursor: nextCursor)
     }
 
     /// Older entries exist than those held: `fetchNextInboxPage()` loads them.
@@ -132,7 +132,7 @@ struct InboxState: Sendable, Equatable {
 
     /// Works out what the contact sees, after either part of it changed.
     private mutating func show() {
-        shown = kirora
+        shown = server
         for change in changes { change.make(on: &shown) }
     }
 
@@ -157,14 +157,14 @@ struct InboxState: Sendable, Equatable {
             for earlier in changes.indices.prefix(index) where change.edit.overrules(changes[earlier].edit) {
                 changes[earlier].overruled = true
             }
-            change.make(on: &kirora)
+            change.make(on: &server)
             switch change.edit {
             case .read(let messageId, let read): note(.read(messageId, read))
             case .delete(let messageId): note(.deleted(messageId))
             case .readAll: note(.readAll(sparing: change.spared))
             }
         }
-        if number == latest, changes.isEmpty, let count, count >= 0 { kirora.unreadCount = count }
+        if number == latest, changes.isEmpty, let count, count >= 0 { server.unreadCount = count }
         show()
     }
 
@@ -182,7 +182,7 @@ struct InboxState: Sendable, Equatable {
         if let look = data["inbox"], look != .null { self.look = look }
         if data["unchanged"] != .bool(true) {
             incoming = [:]
-            newsSinceConnect = []
+            updatesSinceConnect = []
             // The newest entries only: older ones are fetched again when they're wanted.
             nextCursor = data["inboxNextCursor"]?.stringValue
             setUnreadCount(data["unreadCount"]?.intValue)
@@ -196,8 +196,8 @@ struct InboxState: Sendable, Equatable {
         guard let arrived = incoming else { return }
         latest += 1
         // One that wasn't held when everything was marked read may be newer than that.
-        spare(arrived.keys.filter { kirora.entries[$0] == nil })
-        kirora.entries = arrived.compactMapValues { Self.entry($0, after: newsSinceConnect) }
+        spare(arrived.keys.filter { server.entries[$0] == nil })
+        server.entries = arrived.compactMapValues { Self.entry($0, after: updatesSinceConnect) }
         endConnect()
         refresh(now: now)
     }
@@ -212,36 +212,41 @@ struct InboxState: Sendable, Equatable {
 
     private mutating func endConnect() {
         incoming = nil
-        newsSinceConnect = []
+        updatesSinceConnect = []
     }
 
-    /// An `inbox` event: an entry at Connect, or a new one later. False when it can't be held.
+    /// An `inbox` event: an entry at Connect, or a new one later. Answers why it was left out,
+    /// or nil.
     @discardableResult
-    mutating func receive(_ data: JSONValue, now: Date?) -> Bool {
-        guard let entry = InboxEntry.read(data) else { return false }
+    mutating func receive(_ data: JSONValue, now: Date?) -> InboxEntry.LeftOut? {
+        let entry: InboxEntry
+        switch Self.read(data) {
+        case .success(let read): entry = read
+        case .failure(let leftOut): return leftOut
+        }
         // One that comes after `ready` has the whole inbox's count beside it.
         let count = data["unreadCount"]?.intValue
         if incoming != nil {
             incoming?[entry.messageId] = entry
             setUnreadCount(count)
-            return true
+            return nil
         }
-        let known = kirora.entries[entry.messageId]
+        let known = server.entries[entry.messageId]
         if let known, known.revision >= entry.revision {
             setUnreadCount(count)
             show()
-            return true
+            return nil
         }
         latest += 1
         if known == nil {
             // Counted here only when Kirora sends no count with it.
-            if !entry.read { kirora.unreadCount += 1 }
+            if !entry.read { server.unreadCount += 1 }
             spare([entry.messageId])
         }
-        kirora.entries[entry.messageId] = entry
+        server.entries[entry.messageId] = entry
         setUnreadCount(count)
         refresh(now: now)
-        return true
+        return nil
     }
 
     /// An `inboxState` event: entries read, unread or deleted, here or on another device.
@@ -250,10 +255,10 @@ struct InboxState: Sendable, Equatable {
             latest += 1
             for messageId in ids.compactMap(\.stringValue) {
                 if data["deleted"] == .bool(true) {
-                    kirora.entries.removeValue(forKey: messageId)
+                    server.entries.removeValue(forKey: messageId)
                     note(.deleted(messageId))
                 } else if case .bool(let read)? = data["read"] {
-                    kirora.entries[messageId]?.read = read
+                    server.entries[messageId]?.read = read
                     note(.read(messageId, read))
                     // Newer than what was asked for here; one deleted here stays gone.
                     for index in changes.indices {
@@ -276,13 +281,13 @@ struct InboxState: Sendable, Equatable {
     /// says whether any were. Not while a full Connect's entries arrive: the count is already
     /// Kirora's, and the entries held are about to be replaced.
     mutating func expire(now: Date?) -> Bool {
-        guard let now, incoming == nil, kirora.entries.values.contains(where: { $0.expiresAt <= now }) else { return false }
+        guard let now, incoming == nil, server.entries.values.contains(where: { $0.expiresAt <= now }) else { return false }
         // As they were when Kirora counted.
-        var counted = kirora
+        var counted = server
         for change in changes where change.counted { change.make(on: &counted) }
         let unread = counted.entries.values.filter { $0.expiresAt <= now && !$0.read }.count
-        kirora.unreadCount = max(0, kirora.unreadCount - unread)
-        kirora.entries = kirora.entries.filter { $0.value.expiresAt > now }
+        server.unreadCount = max(0, server.unreadCount - unread)
+        server.entries = server.entries.filter { $0.value.expiresAt > now }
         show()
         return true
     }
@@ -291,7 +296,7 @@ struct InboxState: Sendable, Equatable {
     private mutating func setUnreadCount(_ count: Int?) {
         guard let count, count >= 0 else { return }
         latest += 1
-        kirora.unreadCount = count
+        server.unreadCount = count
         for index in changes.indices { changes[index].counted = true }
     }
 
@@ -301,23 +306,23 @@ struct InboxState: Sendable, Equatable {
         for index in changes.indices where changes[index].edit == .readAll { changes[index].spared.formUnion(messageIds) }
     }
 
-    /// Keeps `news` for the entries on their way.
-    private mutating func note(_ news: News) {
-        if fetching { newsSinceFetch.append(news) }
+    /// Keeps `update` for the entries on their way.
+    private mutating func note(_ update: InboxUpdate) {
+        if fetching { updatesSinceFetch.append(update) }
         guard incoming != nil else { return }
-        if case .readAll(let spared) = news {
+        if case .readAll(let spared) = update {
             // Those held then: any other that comes may be newer.
-            newsSinceConnect += kirora.entries.keys.filter { !spared.contains($0) }.map { .read($0, true) }
+            updatesSinceConnect += server.entries.keys.filter { !spared.contains($0) }.map { .read($0, true) }
         } else {
-            newsSinceConnect.append(news)
+            updatesSinceConnect.append(update)
         }
     }
 
-    /// `entry`, read before `news`, as it is now; nil if it's gone.
-    private static func entry(_ entry: InboxEntry, after news: [News]) -> InboxEntry? {
+    /// `entry`, read before `updates`, as it is now; nil if it's gone.
+    private static func entry(_ entry: InboxEntry, after updates: [InboxUpdate]) -> InboxEntry? {
         var entry = entry
-        for item in news {
-            switch item {
+        for update in updates {
+            switch update {
             case .read(entry.messageId, let read): entry.read = read
             case .deleted(entry.messageId): return nil
             case .readAll(let spared): if !spared.contains(entry.messageId) { entry.read = true }
@@ -340,21 +345,35 @@ struct InboxState: Sendable, Equatable {
     /// The page fetched with `cursor`: its entries join those held, and `next` is the
     /// cursor after it. The count stays Kirora's, since older entries are already in it.
     /// Dropped if a Connect since gave the newest entries again, with a cursor of its own.
-    mutating func addPage(_ page: [JSONValue], next: String?, cursor: String, now: Date?) {
+    /// Answers those left out, which can't be held.
+    @discardableResult
+    mutating func addPage(_ page: [JSONValue], next: String?, cursor: String, now: Date?) -> [InboxEntry.LeftOut] {
         defer { endPage() }
-        guard nextCursor == cursor, incoming == nil else { return }
+        guard nextCursor == cursor, incoming == nil else { return [] }
         nextCursor = next
+        var leftOut: [InboxEntry.LeftOut] = []
         for raw in page {
-            guard let entry = InboxEntry.read(raw), kirora.entries[entry.messageId] == nil else { continue }
-            kirora.entries[entry.messageId] = Self.entry(entry, after: newsSinceFetch)
+            switch Self.read(raw) {
+            case .success(let entry):
+                guard server.entries[entry.messageId] == nil else { continue }
+                server.entries[entry.messageId] = Self.entry(entry, after: updatesSinceFetch)
+            case .failure(let reason): leftOut.append(reason)
+            }
         }
         refresh(now: now)
+        return leftOut
+    }
+
+    private static func read(_ raw: JSONValue) -> Result<InboxEntry, InboxEntry.LeftOut> {
+        do { return .success(try InboxEntry.read(raw)) } catch {
+            return .failure(error as? InboxEntry.LeftOut ?? InboxEntry.LeftOut(messageId: nil, reason: "unreadable"))
+        }
     }
 
     /// The page couldn't be fetched, or was added.
     mutating func endPage() {
         fetching = false
-        newsSinceFetch = []
+        updatesSinceFetch = []
     }
 }
 

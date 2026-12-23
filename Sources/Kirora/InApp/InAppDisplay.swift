@@ -8,7 +8,7 @@ protocol InAppActions: AnyObject, Sendable {
     /// Opens `url` if its scheme is allowed (format 17.3): the app's `handleDeepLink`
     /// first, then a wrapper's, then the system. Refused when it may not be opened, so the
     /// actions after it don't run.
-    func open(_ url: String) -> LinkOpened
+    func open(_ url: String) -> LinkResult
     /// Records an event through the SDK's queue (format 9.5); it never makes a message
     /// ready (format 4.5).
     func track(_ name: String, _ properties: [String: JSONValue])
@@ -25,7 +25,7 @@ protocol InAppActions: AnyObject, Sendable {
 /// Where a link opened: in the app (taken by `handleDeepLink`, or one of the app's own), or
 /// in the browser or another app. `asking` while a wrapper's handler decides: the message
 /// goes on meanwhile, and the task answers whether it opened in the app.
-enum LinkOpened: Sendable, Equatable {
+enum LinkResult: Sendable, Equatable {
     case inApp, elsewhere, refused
     case asking(Task<Bool, Never>)
 
@@ -44,7 +44,8 @@ protocol InAppDrawing: AnyObject {
     /// Draws another of the message's steps; `back` when returning to an earlier one.
     func showStep(_ stepId: String, back: Bool)
     /// Shows what holds the current step back, and moves focus to the first (format 10.2).
-    func showProblems(_ problems: [(questionId: String, message: String)])
+    /// Each by its question's key.
+    func showProblems(_ problems: [(key: String, message: String)])
 }
 
 /// Where a message of steps on their own screens was left, to go on from (correction 17).
@@ -71,6 +72,11 @@ struct InAppResume: Sendable, Equatable, Codable {
     }
 }
 
+private extension Action {
+    /// It closes the message, for good or to show another.
+    var endsMessage: Bool { self == .dismiss || self == .showMessage }
+}
+
 private extension InAppMessage {
     /// What `entries` hold for the questions and options this revision still has.
     func stillAsked(_ entries: [String: Entry]) -> [String: Entry] {
@@ -79,7 +85,7 @@ private extension InAppMessage {
             if case .text? = entries[id] { kept[id] = entries[id] }
         }
         for question in steps.flatMap(\.root.questions) {
-            let id = question.questionId
+            let id = question.key
             switch (question, entries[id]) {
             case (.choice(let picker), .chosen(let chosen)?):
                 let offered = chosen.filter { value in picker.options.contains { $0.value == value } }
@@ -169,7 +175,10 @@ final class InAppDisplay {
     let displayId: String
     /// The steps the contact has taken, ending with the current one (format 9.3).
     private(set) var path: [String]
-    /// What the contact entered, by question: kept to draw a control again (format 10.1).
+    /// The step on screen: the one before, while a tour's next waits for its element.
+    private(set) var shownStepId: String
+    /// What the contact entered, by its question's key: kept to draw a control again
+    /// (format 10.1).
     private(set) var entries: [String: Entry] = [:]
     /// The panel each tabs shows, by its index, when not the first.
     private var tabs: [Int: Int] = [:]
@@ -186,21 +195,35 @@ final class InAppDisplay {
     private var visible = true
     /// A finger or the focus is inside the message: autoDismiss waits.
     private var holding = false
+    /// The system's push prompts open: autoDismiss waits, so the actions after one still run.
+    private var openPushPrompts = 0
     private(set) var isGone = false
     /// Taps before this are ignored (format 14.8).
     private var settledAt = Date.distantPast
     private var takesTaps: Bool { !isGone && Date() >= settledAt }
-    private var autoLeft: Double?
+    /// The step it opened on, until its `stepViewed` is reported: with `displayed`, so a message
+    /// nobody saw counts neither (format 15.2).
+    private var openingStep: String?
+    /// Seconds left before it closes by itself: the display's, and the current step's own,
+    /// which goes first (correction 25).
+    private var messageTimeLeft: Double?
+    private var stepTimeLeft: Double?
     /// When the countdown last started, by the device's uptime, which a clock change doesn't move.
-    private var autoSince: Double?
+    private var countdownStartedAt: Double?
     private var displayedTimer: Task<Void, Never>?
-    private var autoTimer: Task<Void, Never>?
+    private var countdownTimer: Task<Void, Never>?
     private var expiryTimer: Task<Void, Never>?
     private var elementTimer: Task<Void, Never>?
     /// A tour's step whose element never came: kept as ended for the visit.
     private var endedForVisit = false
-    /// A tour's next step is waiting for its element to come on screen.
-    var waitingForElement: Bool { elementTimer != nil }
+    /// The next step belongs to another screen: the message goes back to waiting once the
+    /// actions with it have run.
+    private var leavingScreen = false
+    /// The next step isn't shown yet: a tour's waits for its element, or it belongs to another
+    /// screen. The step before, whose answers were sent, takes nothing more meanwhile.
+    var isBetweenSteps: Bool { elementTimer != nil || leavingScreen }
+    /// It's on its way to closing by itself, for tests.
+    var isCountingDown: Bool { countdownStartedAt != nil }
 
     init(_ message: InAppMessage, hooks: Hooks, timing: DisplayTiming = DisplayTiming()) {
         self.message = message
@@ -209,12 +232,16 @@ final class InAppDisplay {
         // Only a place it still has: a newer revision may have lost the steps.
         let left = hooks.resume.flatMap { !$0.ended && $0.fits(message) ? $0 : nil }
         path = left?.path ?? [message.steps[0].id]
+        shownStepId = path[path.count - 1]
         displayId = left?.displayId ?? newId()
         locked = left?.locked ?? 0
         completed = left?.completed ?? false
         entries = left.map { message.stillAsked($0.entries) } ?? [:]
         displayed = hooks.displayedBefore || left?.displayed == true
-        autoLeft = message.display.autoDismiss
+        // A banner or inline message shown again in the visit counts no second view.
+        openingStep = displayed && left?.displayed != true ? nil : path[path.count - 1]
+        messageTimeLeft = message.display.autoDismiss
+        stepTimeLeft = message.step(path[path.count - 1])?.autoDismiss
         if let scene = hooks.scene {
             stopWatchingScreen = scene.observe { [weak self] in
                 DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.screenChanged() } }
@@ -227,7 +254,7 @@ final class InAppDisplay {
     /// Starts the display once `drawing` has drawn the current step.
     func start(_ drawing: InAppDrawing) {
         self.drawing = drawing
-        report(.stepViewed, stepId: stepId)
+        if displayed { reportOpeningStep() }
         waitForExpiry()
         if endsAtStart { dismiss(reason: "autoDismiss") }
     }
@@ -256,8 +283,8 @@ final class InAppDisplay {
 
     var stepId: String { path[path.count - 1] }
 
-    /// What the contact entered in `questionId`, to draw it again.
-    func entry(_ questionId: String) -> Entry? { entries[questionId] }
+    /// What the contact entered under `key`, to draw it again.
+    func entry(_ key: String) -> Entry? { entries[key] }
 
     /// The panel the tabs at `index` show (format 6.18): the first until the contact picks
     /// another. Kept for this display only, so Back to the step finds it as it was.
@@ -271,8 +298,9 @@ final class InAppDisplay {
     // MARK: - Told by the drawing
 
     /// The contact changed an entry.
-    func entered(_ questionId: String, _ entry: Entry) {
-        entries[questionId] = entry
+    func entered(_ key: String, _ entry: Entry) {
+        guard !isBetweenSteps else { return }
+        entries[key] = entry
         countDown()
     }
 
@@ -297,6 +325,7 @@ final class InAppDisplay {
     /// The contact picked panel `panel` of the tabs at `index`. Not an entry: the message
     /// still closes by itself, and nothing of it is kept past this display.
     func showTab(_ index: Int, _ panel: Int) {
+        guard !isBetweenSteps else { return }
         tabs[index] = panel
     }
 
@@ -323,7 +352,7 @@ final class InAppDisplay {
     func systemBack() -> Bool {
         guard !isGone else { return false }
         if message.display.mode.takesFocus, canGoBack {
-            run([.back][...], After())
+            run([.back][...], ActionsResult())
             return true
         }
         // A tooltip has no close control, but always closes, as on the web.
@@ -342,7 +371,7 @@ final class InAppDisplay {
     func submitOnChoose() {
         guard takesTaps else { return }
         sendDisplayed()
-        run([.submit][...], After())
+        run([.submit][...], ActionsResult())
     }
 
     func imageFailed() {
@@ -354,7 +383,7 @@ final class InAppDisplay {
     /// each, also when it plays again, loops, or its step is drawn again.
     func video(_ componentId: String, started: Bool) {
         guard videosReported.insert("\(started) \(componentId)").inserted else { return }
-        report(started ? .videoStarted : .videoCompleted, stepId: stepId, componentId: componentId)
+        report(started ? .videoStarted : .videoCompleted, stepId: shownStepId, componentId: componentId)
     }
 
     private var videosReported: Set<String> = []
@@ -368,6 +397,7 @@ final class InAppDisplay {
     /// already at zero, its documents still loading), it closes as it shows.
     func countdownEnded() {
         guard drawing != nil else { endsAtStart = true; return }
+        guard !isBetweenSteps else { return }
         dismiss(reason: "autoDismiss")
     }
     private var endsAtStart = false
@@ -399,7 +429,8 @@ final class InAppDisplay {
     /// to waiting, to start again on one they do. Not a modal or fullscreen message the
     /// contact has entered something in (format 14.6), as on the web.
     func screenChanged() {
-        guard !isGone, !hooks.fits(stepId) else { return }
+        // While a push prompt is open, the actions after it are still to run: looked at after.
+        guard !isGone, openPushPrompts == 0, !hooks.fits(stepId) else { return }
         if entered, message.display.mode.interrupts { return }
         remove(.putBack)
     }
@@ -411,7 +442,7 @@ final class InAppDisplay {
         // from there.
         if outcome == .putBack { keepPlace() } else { sendAnswered() }
         isGone = true
-        for timer in [displayedTimer, autoTimer, expiryTimer, elementTimer] { timer?.cancel() }
+        for timer in [displayedTimer, countdownTimer, expiryTimer, elementTimer] { timer?.cancel() }
         stopWatchingScreen()
         hooks.gone(outcome)
     }
@@ -454,6 +485,13 @@ final class InAppDisplay {
         displayed = true
         report(.displayed)
         hooks.noteDisplayed()
+        reportOpeningStep()
+    }
+
+    private func reportOpeningStep() {
+        guard let stepId = openingStep else { return }
+        openingStep = nil
+        report(.stepViewed, stepId: stepId)
     }
 
     /// A continuous second in view, in the foreground, for `displayed`.
@@ -471,38 +509,42 @@ final class InAppDisplay {
     }
 
     /// Runs autoDismiss's countdown once the message is on screen, in the foreground and
-    /// with nothing holding it (format 5.2).
+    /// with nothing holding it (format 5.2). Something entered stops the display's, not a
+    /// step's own.
     private func countDown() {
-        autoTimer?.cancel()
-        guard var left = autoLeft, !isGone, !entered, revealed else { return }
-        let now = uptime()
-        if let since = autoSince {
-            left -= now - since
-            autoLeft = left
-            autoSince = nil
-        }
-        guard visible, !holding else { return }
-        autoSince = now
-        let wait = max(left, 0)
-        autoTimer = Task { [weak self] in
-            await sleep(seconds: wait)
+        pauseCountDown()
+        guard let left = stepTimeLeft ?? (entered ? nil : messageTimeLeft), !isGone, revealed, visible, !holding, openPushPrompts == 0, !isBetweenSteps else { return }
+        countdownStartedAt = uptime()
+        countdownTimer = Task { [weak self] in
+            await sleep(seconds: max(left, 0))
             guard !Task.isCancelled else { return }
             self?.dismiss(reason: "autoDismiss")
         }
+    }
+
+    /// Stops the countdown, keeping what's left of the one running.
+    private func pauseCountDown() {
+        countdownTimer?.cancel()
+        guard let since = countdownStartedAt else { return }
+        countdownStartedAt = nil
+        let spent = uptime() - since
+        if let left = stepTimeLeft { stepTimeLeft = left - spent } else { messageTimeLeft = messageTimeLeft.map { $0 - spent } }
     }
 
     /// The contact closed it, or it closed by itself: it counts as displayed (15.2).
     private func dismiss(reason: String? = nil) {
         guard !isGone else { return }
         sendDisplayed()
-        report(.dismissed, reason: reason)
+        // Closing by itself once the response completed ends it as answered (correction 25).
+        let answered = reason != nil && completed
+        report(.dismissed, reason: answered ? "completed" : reason, own: answered)
         remove(.closed)
     }
 
     // MARK: - Actions
 
     /// What the rest of a list of actions does once it has run.
-    private struct After {
+    private struct ActionsResult {
         var dismiss = false
         /// A submit ran, so the response completes once nothing more is asked.
         var submitted = false
@@ -513,7 +555,8 @@ final class InAppDisplay {
         var snooze: Double?
     }
 
-    /// Runs `actions` in order, stopping at one that fails or is held back (format 9.1). A
+    /// Runs `actions` in order, stopping at one that fails or is held back (format 9.1);
+    /// after a submit that went through, one that fails is skipped (correction 23). A
     /// click is reported only for the contact's own tap (format 17.4).
     private func activate(_ componentId: String, _ actions: [Action], byContact: Bool) {
         guard takesTaps else { return }
@@ -527,41 +570,54 @@ final class InAppDisplay {
                 report(.clicked, stepId: stepId, componentId: componentId, own: saves)
             }
         }
-        var after = After()
+        var after = ActionsResult()
         after.componentId = componentId
         run(actions[...], after)
     }
 
     /// Runs `actions` in turn. A push prompt holds the rest until it closes (format 9.7);
     /// they then run if the message is still open.
-    private func run(_ actions: ArraySlice<Action>, _ start: After) {
+    private func run(_ actions: ArraySlice<Action>, _ start: ActionsResult) {
         var after = start
         let app = hooks.actions
         for (index, action) in zip(actions.indices, actions) {
             switch action {
             case .requestPushPermission(let marketing):
                 let rest = actions[(index + 1)...]
+                // Submitted and about to end: complete now, as the message may close, or the
+                // app be closed, before the prompt is answered. As on the web.
+                if after.submitted, after.dismiss || after.followOn || rest.contains(where: \.endsMessage) {
+                    complete(nil)
+                }
+                openPushPrompts += 1
+                countDown()
                 Task { [weak self] in
                     await app.requestPushPermission(marketingConsent: marketing)
                     guard let self, !self.isGone else { return }
+                    self.openPushPrompts -= 1
                     self.run(rest, after)
+                    self.screenChanged()
+                    self.countDown()
                 }
                 return
-            case .openUrl(let url):
+            case .openUrl(let address, let answers):
+                let url = link(address, adding: answers.compactMap { answer in
+                    chosen(answer.questionId).map { (answer.name, $0) }
+                })
                 // Only https and the app's schemes; it opens in its turn, so the app's own
                 // handler can move before a later dismiss.
-                guard app.open(url) != .refused else { return finish(after) }
+                guard app.open(url) != .refused || after.submitted else { return finish(after) }
             case .track(let name, let properties):
                 app.track(name, properties)
             case .copyText(let text):
                 app.copy(text)
             case .requestReview:
                 app.requestReview()
-            case .performAction(let name, let value):
+            case .performAction(let name, let value, let questionId):
                 let request = KiroraInAppAction(
-                    action: name, value: value, messageId: message.messageId, dispatchId: message.dispatchId
+                    action: name, value: questionId.flatMap(chosen) ?? value, messageId: message.messageId, dispatchId: message.dispatchId
                 )
-                guard app.perform(request) else { return finish(after) }
+                guard app.perform(request) || after.submitted else { return finish(after) }
             case .goToStep:
                 guard stepAnswered() else { return finish(after) }
                 let to = target(action)
@@ -570,10 +626,10 @@ final class InAppDisplay {
             case .submit:
                 guard stepAnswered() else { return finish(after) }
                 after.submitted = true
-                // A later step change or dismiss in the same list says where it goes;
+                // A later step change, dismiss or next message in the same list says where it goes;
                 // without one, the step's `next`, or the following one; after the last, the end.
                 let rest = actions[(index + 1)...]
-                let decides = rest.contains { if case .goToStep = $0 { return true }; return $0 == .dismiss }
+                let decides = rest.contains { if case .goToStep = $0 { return true }; return $0.endsMessage }
                 if !decides {
                     let at = message.steps.firstIndex { $0.id == stepId } ?? 0
                     let to = message.steps[at].next ?? (at + 1 < message.steps.count ? message.steps[at + 1].id : nil)
@@ -607,16 +663,22 @@ final class InAppDisplay {
         finish(after)
     }
 
-    private func finish(_ after: After) {
+    private func finish(_ after: ActionsResult) {
         guard !isGone else { return }
         if let snooze = after.snooze {
             // Its click tells Kirora; this counts it apart from a close.
             report(.dismissed, reason: "snoozed")
             remove(.snoozed(snooze))
         } else if after.dismiss || after.followOn {
-            if after.submitted { complete(nil) }
+            if after.submitted {
+                complete(nil)
+                // Its click alone doesn't close it for Kirora: an answer may have been missing.
+                report(.dismissed, reason: "completed", own: true)
+            }
             remove(.closed)
             if after.followOn, let componentId = after.componentId { hooks.followOn(componentId) }
+        } else if leavingScreen {
+            remove(.putBack)
         }
     }
 
@@ -676,10 +738,19 @@ final class InAppDisplay {
         return answers
     }
 
+    /// The option chosen in `questionId`, as text, to pass on (correction 25): only for a
+    /// choice of one, whatever custom HTML asks for, never what was typed.
+    private func chosen(_ questionId: String) -> String? {
+        let question = path.lazy.flatMap { self.questions($0) }.first { $0.questionId == questionId }
+        guard case .choice(let picker)? = question, !picker.multiple,
+              case .chosen(let values)? = entries[picker.info.key] else { return nil }
+        return values.first?.text
+    }
+
     /// The country a phone field's picker shows: the one chosen, or its default.
     func country(for field: TextField) -> TextField.Country? {
         guard let countries = field.countries else { return nil }
-        let key = countryKey(field.asked.questionId)
+        let key = countryKey(field.info.questionId)
         if case .text(let letters)? = entries[key], let chosen = countries.first(where: { $0.letters == letters }) {
             return chosen
         }
@@ -689,11 +760,14 @@ final class InAppDisplay {
     func outcome(_ question: Question) -> Outcome {
         var country: TextField.Country?
         if case .text(let field) = question { country = self.country(for: field) }
-        return question.outcome(entries[question.questionId], language: message.language, country: country)
+        return question.outcome(entries[question.key], language: message.language, country: country)
     }
 
     /// The current step's answers, as the contact leaves it or it closes (format 15.2).
     private func sendAnswered() {
+        // Nobody has seen the next step yet, and the answers of the step before went as it
+        // was left.
+        if isBetweenSteps { return }
         // A step the response was completed on: its answers went with it.
         if completed, path.count <= locked { return }
         let answers = answers(of: [stepId])
@@ -703,8 +777,8 @@ final class InAppDisplay {
     /// Whether the current step can be left by goToStep or submit: if not, the controls in
     /// the way show why (format 10.2).
     private func stepAnswered() -> Bool {
-        let problems = questions(stepId).compactMap { question -> (questionId: String, message: String)? in
-            question.problem(outcome(question)).map { (question.questionId, $0) }
+        let problems = questions(stepId).compactMap { question -> (key: String, message: String)? in
+            question.problem(outcome(question)).map { (question.key, $0) }
         }
         if !problems.isEmpty { drawing?.showProblems(problems) }
         return problems.isEmpty
@@ -714,15 +788,15 @@ final class InAppDisplay {
 
     private func stepChanged(back: Bool) {
         keepPlace()
-        // On another screen: back to waiting, to go on from here on one of the step's.
-        if !hooks.fits(stepId) {
-            remove(.putBack)
-            return
-        }
+        elementTimer?.cancel()
+        elementTimer = nil
+        settledAt = .distantFuture
+        // On another screen: back to waiting, to go on from here on one of the step's, once
+        // the actions with this one have run, such as a snooze.
+        leavingScreen = !hooks.fits(stepId)
+        if leavingScreen { return }
         // A tour's step waits for its element, taps ignored meanwhile; one that doesn't come
         // ends the message for the visit (correction 17).
-        elementTimer?.cancel()
-        settledAt = .distantFuture
         let stepId = self.stepId
         if showIfPresent(stepId, back: back) { return }
         let started = Date()
@@ -740,12 +814,19 @@ final class InAppDisplay {
                 }
             }
         }
+        // It doesn't close by itself meanwhile.
+        countDown()
     }
 
     private func showIfPresent(_ stepId: String, back: Bool) -> Bool {
         guard hooks.elementPresent(stepId) else { return false }
         elementTimer = nil
+        shownStepId = stepId
         drawing?.showStep(stepId, back: back)
+        // The step's own time starts as it shows; without one, the display's goes on.
+        pauseCountDown()
+        stepTimeLeft = message.step(stepId)?.autoDismiss
+        countDown()
         settledAt = Date().addingTimeInterval(timing.settle)
         report(.stepViewed, stepId: stepId)
         return true
@@ -758,7 +839,8 @@ final class InAppDisplay {
         switch type {
         case "openUrl":
             guard let url = formatText(json["url"], 1...2048) else { return nil }
-            return .openUrl(url)
+            guard let raw = json["answerParameters"] else { return .openUrl(url) }
+            return AnswerParameter.list(raw).map { .openUrl(url, answers: $0) }
         case "back": return .back
         case "dismiss": return .dismiss
         case "goToStep":

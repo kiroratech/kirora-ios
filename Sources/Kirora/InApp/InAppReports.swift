@@ -45,16 +45,17 @@ struct NewInAppReport: Sendable, Equatable {
     var answers: [String: JSONValue]?
     var reason: String?
     var feature: String?
-    /// A click that saves a choice to the contact (`setAttribute`): the contact's own entry.
+    /// The contact's own entry: a click that saves a choice to the contact (`setAttribute`),
+    /// or the close that ends an answered survey.
     var ownEntry = false
 }
 
 extension InAppReport.Kind {
     /// What the contact saw or did, sent only with tracking consent. Without it only what
-    /// they entered goes: answers, and a choice a click saves (`ownEntry`) (owner, 17 and
-    /// 19 December 2026; in-app-messaging.md, decision 8).
+    /// they entered goes: answers, a choice a click saves, and the close that ends an answered
+    /// survey (`ownEntry`) (owner, 17 and 19 December 2026; in-app-messaging.md, decision 8).
     func isTracking(ownEntry: Bool) -> Bool {
-        self != .answered && self != .completed && !(self == .clicked && ownEntry)
+        self != .answered && self != .completed && !((self == .clicked || self == .dismissed) && ownEntry)
     }
 }
 

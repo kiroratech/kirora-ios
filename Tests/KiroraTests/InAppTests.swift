@@ -86,8 +86,19 @@ struct InAppStreamTests {
         #expect(request.token == userToken("u1"))
         #expect(request.body?["sdk"] == .object([
             "platform": .string("ios"), "sdkVersion": .string(sdkVersion), "format": .string("1.0"), "placements": .array([]),
+            "app": .object(["platform": .string("ios"), "version": .string("2.4.0")]),
         ]))
         #expect(request.body?["stateVersion"] == nil)
+    }
+
+    @Test(arguments: [nil, "", " "]) func anAppWithoutAVersionLeavesItOut(version: String?) async throws {
+        let app = TestApp()
+        app.inAppPresenter = FakePresenter()
+        app.deviceInfo.appVersion = { version }
+        _ = try await signedIn(app)
+        let stream = try #require(await app.server.stream(0))
+        #expect(stream.request.body?["sdk"]?["sdkVersion"] == .string(sdkVersion))
+        #expect(stream.request.body?["sdk"]?["app"] == nil)
     }
 
     @Test func keepsTheStateVersionOnlyAfterReady() async throws {
@@ -123,18 +134,44 @@ struct InAppStreamTests {
             }
         }
         let heard = Locked<[InboxStatus]>([])
-        let kirora = try await signedIn(app)
+        // Listening before the sign-in, so nothing is missed however slow the machine is.
+        let kirora = app.start(trackSessions: false)
         let watching = kirora.inAppListeners.watchInboxStatus { status in heard.withLock { $0.append(status) } }
         defer { watching.remove() }
+        app.lifecycle.fire(.launched)
+        try await kirora.identify(userToken("u1"))
         #expect(await eventually { heard.current.last == .failed })
-        #expect(heard.current.first == .loading)
+        #expect(heard.current == [.off, .loading, .failed])
         // "Try again" connects at once.
         kirora.retryInbox()
         let stream = try #require(await app.server.stream(0))
         stream.send("connected", connectedEvent())
         stream.send("ready", .object(["stateVersion": .int(1)]))
         #expect(await eventually { heard.current.last == .ready })
-        #expect(heard.current.contains(.loading))
+        #expect(heard.current == [.off, .loading, .failed, .loading, .ready])
+    }
+
+    /// Without an error: Kirora closed the stream, or it went quiet.
+    @Test(arguments: [false, true]) func theInboxFailsToLoadWhenTheStreamEndsBeforeItsReady(quiet: Bool) async throws {
+        let app = TestApp()
+        app.inAppPresenter = FakePresenter()
+        // The next connect waits for "Try again".
+        app.inAppTiming.reconnect = 60
+        app.inAppTiming.maxRetry = 60
+        if quiet { app.inAppTiming.quiet = 0.2 }
+        let heard = Locked<[InboxStatus]>([])
+        let kirora = try await signedIn(app)
+        let watching = kirora.inAppListeners.watchInboxStatus { status in heard.withLock { $0.append(status) } }
+        defer { watching.remove() }
+        let first = try #require(await app.server.stream(0))
+        first.send("connected", connectedEvent())
+        if !quiet { first.close() }
+        #expect(await eventually { heard.current.last == .failed })
+        kirora.retryInbox()
+        let next = try #require(await app.server.stream(1))
+        next.send("connected", connectedEvent())
+        next.send("ready", .object(["stateVersion": .int(1)]))
+        #expect(await eventually { heard.current.contains(.ready) })
     }
 
     @Test func theInboxSaysItsOfflineOnceTheStreamStaysDown() async throws {
@@ -315,8 +352,13 @@ struct InAppStreamTests {
         }
         stream.send("delivery", broken)
         stream.send("delivery", inAppDelivery("corner", mode: "banner", position: "bottomEnd"))
-        #expect(await eventually { reported(app).count == 2 })
-        #expect(reported(app).map { $0["type"] } == [.string("failed"), .string("unsupported")])
+        // The app hasn't set `allowCustomHtml`.
+        stream.send("delivery", inAppDelivery("custom", root: .object([
+            "type": .string("html"), "id": .string("h"), "html": .string("<p>Hi</p>"), "title": .string("Hi"),
+        ])))
+        #expect(await eventually { reported(app).count == 3 })
+        #expect(reported(app).map { $0["type"] } == [.string("failed"), .string("unsupported"), .string("unsupported")])
+        #expect(reported(app)[2]["feature"] == .string("html"))
         #expect(reported(app)[0]["reason"] == .string("invalid"))
         #expect(reported(app)[1]["feature"] == .string("cornerBanner"))
         #expect(presenter.shown.isEmpty)
@@ -898,6 +940,7 @@ struct InAppShowingTests {
         #expect(await eventually { presenter.shownIds == ["home"] })
         // Kirora hears of the new placement while connected.
         #expect(await eventually { app.server.requests("PUT", "/client/v1/in-app/sdk-details").last?.body?["placements"] == .array([.string("home")]) })
+        #expect(app.server.requests("PUT", "/client/v1/in-app/sdk-details").last?.body?["app"]?["version"] == .string("2.4.0"))
     }
 
     @Test func aPlacementFoundWhileConnectingIsSentOnceConnected() async throws {
@@ -1726,6 +1769,8 @@ struct InAppShowingTests {
             return try await launch(number)
         }
         var kirora = try await launch(0, deliver: true)
+        // Only a message already held is triggered.
+        #expect(await eventually { await kirora.inApp!.inApp.heldMessageIds == ["m1"] })
         kirora.trackScreenView("Home")
         kirora.track("Order Completed")
         await settle()
@@ -1798,7 +1843,7 @@ struct InAppShowingTests {
             ]))
         }
         let (kirora, stream) = try await signedIn(app)
-        let heard = Locked<[KiroraInboxChange]>([])
+        let heard = Locked<[KiroraInboxState]>([])
         kirora.addInboxListener { change in heard.withLock { $0.append(change) } }
         // The newest only at connect, with the whole inbox's count and a cursor for the rest.
         stream.send("connected", .object([
@@ -2111,7 +2156,7 @@ struct InAppShowingTests {
             display["buttons"] = .array(list)
             delivery["display"] = .object(display)
             event["delivery"] = .object(delivery)
-            return try #require(InboxEntry.read(.object(event))).forApp(linkSchemes: []).buttons?.map(\.url)
+            return try InboxEntry.read(.object(event)).forApp(linkSchemes: []).buttons?.map(\.url)
         }
         #expect(try buttons(["https://a.com", "https://b.com"]) == ["https://a.com", "https://b.com"])
         #expect(try buttons(["https://a.com", "javascript:x"]) == ["https://a.com"])
@@ -2285,8 +2330,33 @@ struct InAppShowingTests {
             event["delivery"] = .object(delivery)
             return .object(event)
         }
-        #expect(InboxEntry.read(event("1.7")) != nil)
-        #expect(InboxEntry.read(event("2.0")) == nil)
+        #expect((try? InboxEntry.read(event("1.7"))) != nil)
+        #expect((try? InboxEntry.read(event("2.0"))) == nil)
+    }
+
+    @Test func anInboxMessageLeftOutSaysWhichAndWhy() throws {
+        func event(_ messageId: String, _ field: String, _ value: JSONValue) -> JSONValue {
+            guard case .object(var event) = inboxEvent(messageId), case .object(var delivery)? = event["delivery"],
+                  case .object(var display)? = delivery["display"] else { return .null }
+            display[field] = value
+            delivery["display"] = .object(display)
+            event["delivery"] = .object(delivery)
+            return .object(event)
+        }
+        var inbox = InboxState()
+        inbox.connected(.object(["unchanged": .bool(false), "inboxNextCursor": .string("c1")]), now: nil)
+        inbox.ready(now: nil)
+        #expect(inbox.receive(inboxEvent("a"), now: nil) == nil)
+        #expect(inbox.receive(event("b", "title", .string("")), now: nil) == .init(messageId: "b", reason: "title"))
+        #expect(inbox.receive(inboxEvent("not an id"), now: nil) == .init(messageId: nil, reason: "messageId"))
+        let begun = inbox.beginPage()
+        let cursor = try #require(begun)
+        // One already held isn't left out.
+        let page = [inboxEvent("a"), event("c", "imageUrl", .string("http://x.com")), event("d", "buttons", .array([])), inboxEvent("e")]
+        #expect(inbox.addPage(page, next: nil, cursor: cursor, now: nil) == [
+            .init(messageId: "c", reason: "imageUrl"), .init(messageId: "d", reason: "buttons"),
+        ])
+        #expect(inbox.entries.keys.sorted() == ["a", "e"])
     }
 
     /// What an inbox placed in the app's screen goes by: nothing to draw unless someone is
@@ -2497,7 +2567,7 @@ struct InAppShowingTests {
     @Test func theAppHearsOfAnInboxMessageThatExpires() async throws {
         let (app, _) = withPresenter()
         let (kirora, stream) = try await signedIn(app)
-        let heard = Locked<[KiroraInboxChange]>([])
+        let heard = Locked<[KiroraInboxState]>([])
         kirora.addInboxListener { change in heard.withLock { $0.append(change) } }
         // A second after Kirora's time now, with no event to say it's gone.
         stream.send("inbox", inboxEvent("i1", expiresAt: "2027-01-01T00:00:01.000Z"))
@@ -2512,7 +2582,7 @@ struct InAppShowingTests {
     @Test func anInboxMessageArrivingLiveExpiresToo() async throws {
         let (app, _) = withPresenter()
         let (kirora, stream) = try await signedIn(app)
-        let heard = Locked<[KiroraInboxChange]>([])
+        let heard = Locked<[KiroraInboxState]>([])
         kirora.addInboxListener { change in heard.withLock { $0.append(change) } }
         stream.send("ready", .object(["stateVersion": .int(1)]))
         stream.send("inboxState", .object(["unreadCount": .int(0)]))
@@ -2671,6 +2741,38 @@ struct InAppShowingTests {
         app.inAppScene.setElements(["save"])
         await settle()
         #expect(presenter.shown.count == 1)
+    }
+
+    @Test func aTourWhoseElementNeverCameStaysEndedAfterARestart() async throws {
+        let (app, presenter) = withPresenter()
+        app.inAppTiming.elementWait = 0.3
+        func launch(_ number: Int) async throws -> (Kirora, FakeStream) {
+            let kirora = app.start(trackSessions: true)
+            app.lifecycle.fire(.launched)
+            try await kirora.identify(userToken("u1"))
+            let stream = try #require(await app.server.stream(number))
+            stream.send("connected", connectedEvent())
+            app.inAppScene.setElements(["save"])
+            stream.send("delivery", inAppDelivery("t1", mode: "tooltip"))
+            return (kirora, stream)
+        }
+        let (first, _) = try await launch(0)
+        #expect(await eventually { presenter.onScreen == ["t1"] })
+        presenter.showing("t1")?.keep(InAppResume(path: [], displayId: "d1", locked: 0, completed: false, entries: [:]))
+        await settle()
+        app.inAppScene.setElements([])
+        presenter.end("t1", .putBack)
+        #expect(await eventually { reported(app).contains { $0["reason"] == .string("elementMissing") } })
+        await first.inApp!.run(.background)
+        await first.inApp!.file.writesDone()
+        first.destroy()
+        await settle()
+        app.clock.advance(5 * 60)
+        // Its element is there now, but it ended for the visit: only the next message shows.
+        let (_, stream) = try await launch(1)
+        stream.send("delivery", inAppDelivery("m2"))
+        #expect(await eventually { presenter.shownIds.last == "m2" })
+        #expect(presenter.shownIds == ["t1", "m2"])
     }
 
     @Test func leavingTheScreenStartsATourStepsWaitOver() async throws {
@@ -2877,7 +2979,7 @@ struct InAppShowingTests {
     @Test func theInboxChangesHereAtOnceAndBackIfKiroraRefuses() async throws {
         let (app, _) = withPresenter()
         let (kirora, stream) = try await signedIn(app)
-        let heard = Locked<[KiroraInboxChange]>([])
+        let heard = Locked<[KiroraInboxState]>([])
         kirora.addInboxListener { change in heard.withLock { $0.append(change) } }
         // After a full connect, the entries that follow are all there are, once `ready`.
         stream.send("inbox", inboxEvent("i1"))

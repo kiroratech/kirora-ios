@@ -12,10 +12,11 @@ final class InAppTooltipPlacer {
     private let arrow = CAShapeLayer()
     private var link: CADisplayLink?
     /// What it was last placed for: placed again only when it changes.
-    private var placedFor: Placing?
+    private var lastLayoutInput: TooltipLayoutInput?
     /// The step showing, whose element it's beside.
     private let stepId: () -> String
-    /// The step showing isn't drawn yet: it waits for its element, which may be scrolling in.
+    /// The next step waits for its element, which may be scrolling in. The step showing stays
+    /// by its own meanwhile, and takes no taps or typing.
     var waiting: () -> Bool = { false }
     /// It moved, or was hidden or shown again.
     var onMove: () -> Void = {}
@@ -47,35 +48,43 @@ final class InAppTooltipPlacer {
 
     /// Placed again now: its step or a problem in it changed.
     func placeAgain() {
-        placedFor = nil
+        lastLayoutInput = nil
         measured = nil
         follow()
     }
 
     private func follow() {
         guard let host, let window = host.window else { return }
-        guard let element = InAppElements.attached(message.elementId(on: stepId()) ?? "") else { return onElementGone() }
-        let shows = InAppElements.onScreen(element) && !waiting()
+        let waiting = self.waiting()
+        if frame.content.isUserInteractionEnabled == waiting {
+            frame.content.isUserInteractionEnabled = !waiting
+            if waiting { frame.card.endEditing(true) }
+        }
+        let element = InAppElements.attached(message.elementId(on: stepId()) ?? "")
+        // Not gone while the next step waits: the display gives that one time, then ends the
+        // tour itself.
+        if element == nil, !waiting { return onElementGone() }
+        let shows = InAppElements.onScreen(element)
         if shows == isHidden {
             isHidden = !shows
             frame.card.isHidden = isHidden
             frame.overlay.isHidden = isHidden
-            placedFor = nil
+            lastLayoutInput = nil
             if isHidden { onMove() }
         }
-        guard shows else { return }
+        guard shows, let element else { return }
         let card = frame.card
         let target = element.convert(element.bounds, to: host)
-        let placing = Placing(target: target, host: host.bounds, insets: host.safeAreaInsets, content: frame.scroll.contentSize, traits: card.traitCollection)
-        guard placing != placedFor else { return }
-        placedFor = placing
+        let layoutInput = TooltipLayoutInput(target: target, host: host.bounds, insets: host.safeAreaInsets, content: frame.scroll.contentSize, traits: card.traitCollection)
+        guard layoutInput != lastLayoutInput else { return }
+        lastLayoutInput = layoutInput
         let screen = host.bounds.inset(by: host.safeAreaInsets)
         let width = TooltipPlace.width(in: screen)
         // The screen it points at stays in view; its content scrolls inside. The keyboard
         // makes the safe area smaller, but not the share of the screen it may take.
         let most = host.bounds.inset(by: window.safeAreaInsets).height * InAppMessageFrame.shortShare
         let place = TooltipPlace.beside(
-            target, asked: message.step(stepId())?.target?.position ?? message.display.position, rightToLeft: message.rightToLeft,
+            target, preferred: message.step(stepId())?.target?.position ?? message.display.position, rightToLeft: message.rightToLeft,
             size: CGSize(width: width, height: min(height(at: width), most)), screen: screen
         )
         // Not by `frame`, which means nothing while its entrance scales it.
@@ -125,7 +134,7 @@ final class InAppTooltipPlacer {
 
 /// Where a tooltip was placed from: its element's frame, the screen, its content's size (a
 /// tab or a problem shown changes it), and the traits its content is drawn with.
-private struct Placing: Equatable {
+private struct TooltipLayoutInput: Equatable {
     let target: CGRect
     let host: CGRect
     let insets: UIEdgeInsets

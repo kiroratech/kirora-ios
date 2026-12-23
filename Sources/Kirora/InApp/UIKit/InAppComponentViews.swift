@@ -24,22 +24,123 @@ final class InAppComponentBuilder {
     /// Put first in the root column, inside its padding: the step count.
     private var header: UIView?
 
-    /// The step's views, from its root, with `header` first in it.
-    func build(_ step: InAppMessage.Step, header: UIView? = nil) -> UIView {
+    /// The close button is over the top corner of the column or stack drawn next: the gap
+    /// from what's first in it to what follows. Nil when it isn't.
+    private var underCloseGap: CGFloat?
+    /// What's first in the step, which must keep clear of the close button: several things
+    /// where a stack has them over each other.
+    private(set) var contentUnderClose: [ContentUnderClose] = []
+
+    /// Something at the top of a step, under the close button (correction 24).
+    struct ContentUnderClose {
+        let view: UIView
+        let holder: UIView
+        /// From the holder to what follows it.
+        let gap: CGFloat
+        var place = Place.before
+
+        /// It ends before the button; starts below it, at its full width; or, a picture, runs
+        /// under it. `aside`: over a stack's picture, it ends before the button, and makes no
+        /// room below, since nothing follows it.
+        enum Place { case before, below, under, aside }
+    }
+
+    /// The step's views, from its root, with `header` first in it. `underClose`: the close
+    /// button is over its top corner.
+    func build(_ step: InAppMessage.Step, header: UIView? = nil, underClose: Bool = false) -> UIView {
         questions = [:]
         html = []
         videos = []
+        contentUnderClose = []
         header?.removeFromSuperview()
-        guard let header else { return view(step.root, parentAxis: .vertical) }
         if case .column = step.root.kind {
             self.header = header
+            underCloseGap = underClose ? 0 : nil
             return view(step.root, parentAxis: .vertical)
         }
+        guard let header else {
+            let root = { self.view(step.root, parentAxis: .vertical) }
+            return underClose ? keptClear(step.root, gap: 0, draw: root) : root()
+        }
         // A root that isn't a column: the header goes above it.
-        let holder = UIStackView(arrangedSubviews: [header, view(step.root, parentAxis: .vertical)])
+        let holder = UIStackView(arrangedSubviews: [underClose ? clearOfClose(header, gap: 12) : header, view(step.root, parentAxis: .vertical)])
         holder.axis = .vertical
         holder.spacing = 12
         return holder
+    }
+
+    /// `component`, at the top of the step with `gap` after it, drawn by `draw`. In a column
+    /// or stack, what's first inside makes the room; one that can be tapped does so whole,
+    /// as does a badge, `over` a stack's picture. A row across the picture keeps its width,
+    /// and what's in it makes the room; so does a row or column with a background that's
+    /// first in a stack, `filling` it.
+    private func keptClear(_ component: Component, gap: CGFloat, centred: Bool = false, over: Bool = false, filling: Bool = false, draw: () -> UIView) -> UIView {
+        switch component.kind {
+        case .row(let row) where filling && row.box.isDrawn:
+            underCloseGap = gap
+            // What follows the stack still starts below the button.
+            let view = draw(), holder = InAppFitHolder(view, spans: true, gives: .bottom)
+            contentUnderClose.append(ContentUnderClose(view: view, holder: holder, gap: gap, place: .under))
+            return holder
+        case .column(let column) where filling && column.box.isDrawn: underCloseGap = gap
+        case .column(let column) where column.actions == nil && !(over && column.isBadge): underCloseGap = gap
+        case .row(let row) where over && row.asksToFill && row.box.isDrawn: underCloseGap = gap
+        case .stack: underCloseGap = gap
+        default: return clearOfClose(draw(), component, gap: gap, centred: centred, over: over)
+        }
+        return draw()
+    }
+
+    /// `view`, at the top of the step with `gap` after it, able to make room for the close
+    /// button. `centred`: its column centres it.
+    private func clearOfClose(_ view: UIView, _ component: Component? = nil, gap: CGFloat, centred: Bool = false, over: Bool = false) -> UIView {
+        // Only a question's label ends before the button: its control needs the width, a
+        // scale's above all. With no label, it starts below the button, as tabs do.
+        if let label = (view as? InAppQuestionView)?.headline, let holder = label.superview {
+            contentUnderClose.append(ContentUnderClose(view: label, holder: holder, gap: InAppQuestionView.labelGap))
+            return view
+        }
+        var place = component?.placeByClose ?? .before
+        if over, place == .before { place = .aside }
+        let endsBefore = place == .before || place == .aside
+        let gives: InAppFitHolder.Side
+        switch place {
+        case .before, .aside: gives = .end
+        case .below: gives = .top
+        case .under: gives = .bottom
+        }
+        if endsBefore, component?.hasFixedWidth == true { letWidthYield(view) }
+        let holder = InAppFitHolder(view, spans: true, gives: gives, centred: endsBefore && (centred || component?.isCentred == true))
+        contentUnderClose.append(ContentUnderClose(view: view, holder: holder, gap: gap, place: place))
+        return holder
+    }
+
+    /// Lets the fixed width of `view`, or of what its holders hold, give way to the close
+    /// button, as a `max-width` does on the web.
+    private func letWidthYield(_ view: UIView) {
+        let fixed = view.constraints.filter {
+            $0.firstItem === view && $0.firstAttribute == .width && $0.secondItem == nil && $0.relation == .equal && $0.priority == .required
+        }
+        guard !fixed.isEmpty else {
+            if view.subviews.count == 1 { letWidthYield(view.subviews[0]) }
+            return
+        }
+        NSLayoutConstraint.deactivate(fixed)
+        for constraint in fixed { constraint.priority = .required - 1 }
+        NSLayoutConstraint.activate(fixed)
+    }
+
+    /// `component` as a column arranges it: one that fits is as wide as its content, at the
+    /// column's start, and wraps at the column's width.
+    private func arranged(_ component: Component, in column: Container, clears: Bool) -> UIView {
+        let drawn = view(component, parentAxis: .vertical)
+        let stretches = column.align == .stretch && !column.scrollable
+        if case .button(let button) = component.kind, button.isPlainLink, column.align != .center,
+           // At the end, it would reach back under the close button.
+           !(clears && column.align == .end) {
+            return InAppFitHolder(drawn, spans: !stretches, outset: column.align == .end ? .end(linkPadding) : .start(linkPadding))
+        }
+        return stretches && !fills(component) && !placesItself(component) ? InAppFitHolder(drawn) : drawn
     }
 
     // MARK: - Components
@@ -73,7 +174,7 @@ final class InAppComponentBuilder {
     }
 
     private func question(_ view: InAppQuestionView) -> UIView {
-        questions[view.questionId] = view
+        questions[view.info.key] = view
         return view
     }
 
@@ -84,27 +185,30 @@ final class InAppComponentBuilder {
         // The root column takes the header, before its children are built.
         let header = axis == .vertical ? self.header : nil
         if header != nil { self.header = nil }
-        // In a stretching column, a child that fits is as wide as its content, at the
-        // column's start, and wraps at the column's width.
-        let children = container.children.map { child -> (UIView, Component) in
-            (arranged(child), child)
+        let gapUnderClose = underCloseGap
+        underCloseGap = nil
+        let top = header.map { gapUnderClose == nil ? $0 : clearOfClose($0, gap: CGFloat(container.gap)) }
+        let children = container.children.enumerated().map { index, child -> (UIView, Component) in
+            guard axis == .vertical else { return (inRow(child), child) }
+            guard let gapUnderClose, top == nil, index == 0 else { return (arranged(child, in: container, clears: false), child) }
+            let gap = container.children.count > 1 ? CGFloat(container.gap) : gapUnderClose
+            return (keptClear(child, gap: gap, centred: container.align == .center) { arranged(child, in: container, clears: true) }, child)
         }
-        func arranged(_ child: Component) -> UIView {
+        func inRow(_ child: Component) -> UIView {
             let drawn = view(child, parentAxis: axis)
-            if axis == .vertical && container.align == .stretch && !container.scrollable && !fills(child) && !placesItself(child) {
-                return InAppFitHolder(drawn)
-            }
             // A row's text in a holder: given text itself, a stack holds each to half its
             // width or less, and grows to make that so, which leaves gaps the row didn't ask for.
-            if axis == .horizontal, isText(child) {
+            if isText(child) {
                 drawn.setContentHuggingPriority(.defaultHigh, for: .horizontal)
                 (drawn as? InAppTextView)?.keepsLongestWord = true
                 return InAppFitHolder(drawn, spans: true)
             }
             return drawn
         }
-        let stack = UIStackView(arrangedSubviews: children.map(\.0))
-        if let header { stack.insertArrangedSubview(header, at: 0) }
+        let buttons = axis == .horizontal && !container.scrollable ? children.compactMap { $0.0 as? InAppButton } : []
+        let stack = !buttons.isEmpty && buttons.count == children.count
+            ? InAppButtonRow(container, buttons: buttons, in: box) : InAppStackView(arrangedSubviews: children.map(\.0))
+        if let top { stack.insertArrangedSubview(top, at: 0) }
         stack.axis = axis
         stack.spacing = CGFloat(container.gap)
         switch container.align {
@@ -166,7 +270,12 @@ final class InAppComponentBuilder {
         // A row with a child that fills has no space left over for justify to place: it
         // spans the row, as flex: 1 does.
         let spans = axis == .horizontal && container.children.contains(where: flexes)
-        pin(stack, in: box, margins: true, justify: spans ? .spaceBetween : container.justify, axis: axis)
+        var pinned: UIView = stack
+        if axis == .horizontal, gapUnderClose != nil {
+            pinned = InAppFitHolder(stack, spans: true, gives: .end, centred: container.justify == .center)
+            contentUnderClose.append(ContentUnderClose(view: stack, holder: pinned, gap: 0, place: .aside))
+        }
+        pin(pinned, in: box, margins: true, justify: spans ? .spaceBetween : container.justify, axis: axis)
         size(box, width: container.width, height: container.height)
         if let actions = container.actions {
             tappable(box, label: container.label, componentId: id, actions: actions)
@@ -248,8 +357,15 @@ final class InAppComponentBuilder {
         let box = InAppBoxView()
         box.apply(stack.box, style: style)
         let guide = box.layoutMarginsGuide
+        let (horizontal, vertical) = stackAlignment(stack.align)
+        // Its first child fills it from the top; the rest are by the close button only when
+        // they're placed there.
+        let isUnderClose = underCloseGap != nil
+        underCloseGap = nil
         for (index, component) in stack.children.enumerated() {
-            let child = view(component, parentAxis: .vertical)
+            let draw = { self.view(component, parentAxis: .vertical) }
+            let clears = isUnderClose && (index == 0 || vertical == 0)
+            let child = clears ? keptClear(component, gap: 0, centred: index > 0 && horizontal == 1, over: index > 0, filling: index == 0, draw: draw) : draw()
             child.translatesAutoresizingMaskIntoConstraints = false
             box.addSubview(child)
             if index == 0 {
@@ -262,7 +378,7 @@ final class InAppComponentBuilder {
                 ])
                 continue
             }
-            let (horizontal, vertical) = stackAlignment(stack.align)
+            if component.asksToFill { child.widthAnchor.constraint(equalTo: guide.widthAnchor).isActive = true }
             var constraints = [
                 child.topAnchor.constraint(greaterThanOrEqualTo: guide.topAnchor),
                 child.bottomAnchor.constraint(lessThanOrEqualTo: guide.bottomAnchor),
@@ -393,21 +509,13 @@ final class InAppComponentBuilder {
         view.setContentHuggingPriority(.defaultHigh, for: .vertical)
         let filled = button.variant == .primary || button.backgroundColor != nil
         let textColor: UIColor = filled ? style.buttonText : style.accent
-        // In a row, a button that fits keeps its words on one line, up to the row's whole
-        // width, and the text beside it wraps instead; past that, they end in "…". Said in
-        // the words' own paragraph style too, as it overrides the label's.
-        let oneLine = inRow && button.width == .fit
-        let lineBreak: NSLineBreakMode = oneLine ? .byTruncatingTail : .byWordWrapping
-        let title = style.attributes(button.style, size: 16, weight: .semibold, lineHeight: 22.0 / 16, color: textColor, align: .center, lineBreak: lineBreak)
+        let title = style.attributes(button.style, size: 16, weight: .semibold, lineHeight: 22.0 / 16, color: textColor, align: .center)
         view.setAttributedTitle(NSAttributedString(string: style.words(button.text, button.style), attributes: title), for: .normal)
-        view.titleLabel?.numberOfLines = oneLine ? 1 : 0
-        view.titleLabel?.lineBreakMode = lineBreak
-        if oneLine {
-            // Below the text's longest word (999): only once the text can wrap no further
-            // does the label shorten.
-            view.setContentCompressionResistancePriority(.required - 2, for: .horizontal)
-            view.setContentHuggingPriority(.required - 1, for: .horizontal)
-        }
+        view.titleLabel?.numberOfLines = 0
+        view.titleLabel?.lineBreakMode = .byWordWrapping
+        // In a row, a button that fits keeps its words on one line, up to the row's whole
+        // width, and the text beside it wraps instead.
+        if inRow && button.width == .fit { view.keepsToOneLine(true) }
         view.titleLabel?.textAlignment = .center
         view.titleLabel?.adjustsFontForContentSizeCategory = true
         // Its own colour before its variant's (format 6.7).
@@ -416,13 +524,18 @@ final class InAppComponentBuilder {
         let edge = style.color(button.borderColor) ?? (button.variant == .secondary ? style.accent : nil)
         view.edge = edge
         view.layer.borderWidth = edge == nil ? 0 : CGFloat(button.effects.borderWidth ?? 1)
-        let padding = button.padding ?? Insets(top: 0, end: 16, bottom: 0, start: 16)
+        let padding = button.padding ?? Insets(top: 0, end: Int(linkPadding), bottom: 0, start: Int(linkPadding))
         view.contentEdgeInsets = style.insets(padding)
         // 48 high, as the design draws buttons; never under the 44 point target (5.7).
         view.heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
         // Pressed: a filled button darkens, the others take the accent's tint.
         view.pressed = filled ? UIColor.black.withAlphaComponent(0.2) : style.accent.withAlphaComponent(0.16)
-        if case .fixed(let width) = button.width { view.widthAnchor.constraint(equalToConstant: CGFloat(width)).isActive = true }
+        if case .fixed(let width) = button.width {
+            let fixed = view.widthAnchor.constraint(equalToConstant: CGFloat(width))
+            // A row that stacks its buttons makes each as wide as the row.
+            if inRow { fixed.priority = .required - 1 }
+            fixed.isActive = true
+        }
         if let opacity = button.effects.opacity { view.alpha = CGFloat(opacity) }
         view.refreshColors()
         let copies = button.actions.contains { if case .copyText = $0 { return true } else { return false } }
@@ -856,7 +969,9 @@ class InAppButton: UIButton {
     /// As big as its words, wrapped at the width it has: UIButton alone keeps one line's height.
     override var intrinsicContentSize: CGSize {
         guard let label = titleLabel, label.numberOfLines != 1, currentAttributedTitle != nil || currentTitle != nil else {
-            return super.intrinsicContentSize
+            // To a whole point, as `oneLineWidth` measures it for a row of buttons.
+            let size = super.intrinsicContentSize
+            return CGSize(width: ceil(size.width), height: size.height)
         }
         let room = label.preferredMaxLayoutWidth > 0 ? label.preferredMaxLayoutWidth : .greatestFiniteMagnitude
         let words = label.sizeThatFits(CGSize(width: room, height: .greatestFiniteMagnitude))
@@ -881,6 +996,7 @@ class InAppButton: UIButton {
 
     /// The words to put back once the tick has gone.
     private var beforeCopied: NSAttributedString?
+    fileprivate var showsCopied: Bool { beforeCopied != nil }
     private var copiedTimer: Timer?
 
     /// A tick beside its words for 2 seconds: it copied something (format 9.12).
@@ -1130,14 +1246,14 @@ final class InAppCountdownView: UIView {
         self.countdown = countdown
         self.style = style
         self.ended = ended
-        var digits = style.attributes(countdown.style, size: 24, weight: .bold, lineHeight: 28.0 / 24, color: style.text, align: .center)
+        var digits = style.attributes(countdown.style, size: 24, weight: .bold, lineHeight: 28.0 / 24, color: style.text, align: .center).onOneLine
         if let font = digits[.font] as? UIFont {
             let features: [[UIFontDescriptor.FeatureKey: Int]] = [[.featureIdentifier: kNumberSpacingType, .typeIdentifier: kMonospacedNumbersSelector]]
             digits[.font] = UIFont(descriptor: font.fontDescriptor.addingAttributes([.featureSettings: features]), size: font.pointSize)
         }
         self.digits = digits
         let wordColor = (style.color(countdown.style.textColor) ?? style.text).withAlphaComponent(0.75)
-        words = style.attributes(TextStyle(), size: 12, weight: .regular, lineHeight: 16.0 / 12, color: wordColor, align: .center)
+        words = style.attributes(TextStyle(), size: 12, weight: .regular, lineHeight: 16.0 / 12, color: wordColor, align: .center).onOneLine
         super.init(frame: .zero)
         let row = UIStackView()
         row.axis = .horizontal
@@ -1152,6 +1268,9 @@ final class InAppCountdownView: UIView {
                 label.textAlignment = .center
                 label.adjustsFontForContentSizeCategory = true
                 label.numberOfLines = 1
+                // Made a little smaller where four boxes are short of room, not cut off.
+                label.adjustsFontSizeToFitWidth = true
+                label.minimumScaleFactor = 0.6
             }
             let column = UIStackView(arrangedSubviews: [number, word])
             column.axis = .vertical
@@ -1247,18 +1366,228 @@ final class InAppCountdownView: UIView {
 /// wider than the column. Or, `spans`, as wide as the holder, to keep text in a row from
 /// the stack's own rules for text.
 final class InAppFitHolder: UIView {
-    init(_ child: UIView, spans: Bool = false) {
+    /// How far the child reaches past one side.
+    enum Outset { case start(CGFloat), end(CGFloat) }
+    private var reach: CGFloat = 0
+
+    /// The side of the holder the child leaves when something else pushes it in.
+    enum Side { case top, bottom, end }
+
+    /// `spans`: the child is as wide as this, not narrower. `centred`: what it gives at the
+    /// end, it gives at the start too.
+    init(_ child: UIView, spans: Bool = false, gives: Side? = nil, centred: Bool = false, outset: Outset? = nil) {
         super.init(frame: .zero)
+        var start: CGFloat = 0, end: CGFloat = 0
+        switch outset {
+        case .start(let value)?: start = value
+        case .end(let value)?: end = value
+        case nil: break
+        }
+        reach = max(start, end)
         child.translatesAutoresizingMaskIntoConstraints = false
         addSubview(child)
+        let wide = child.trailingAnchor.constraint(equalTo: trailingAnchor, constant: end)
+        // Below what makes a full screen's content as wide as the screen.
+        if gives == .end { wide.priority = .defaultHigh - 1 }
+        // What must be taller than its child, to push down what follows, doesn't stretch it.
+        let low = child.bottomAnchor.constraint(equalTo: bottomAnchor)
+        if gives == .end || gives == .bottom { low.priority = .defaultHigh - 1 }
+        let high = child.topAnchor.constraint(equalTo: topAnchor)
+        if gives == .top { high.priority = .defaultHigh }
         NSLayoutConstraint.activate([
-            child.topAnchor.constraint(equalTo: topAnchor), child.bottomAnchor.constraint(equalTo: bottomAnchor),
-            child.leadingAnchor.constraint(equalTo: leadingAnchor),
-            spans ? child.trailingAnchor.constraint(equalTo: trailingAnchor) : child.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+            high, child.topAnchor.constraint(greaterThanOrEqualTo: topAnchor),
+            low, child.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor),
+            centred ? child.centerXAnchor.constraint(equalTo: centerXAnchor) : child.leadingAnchor.constraint(equalTo: leadingAnchor, constant: -start),
+            spans ? wide : child.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: end),
         ])
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// A child that reaches past a side can be tapped there too.
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        bounds.insetBy(dx: -reach, dy: 0).contains(point)
+    }
+}
+
+/// A stack whose children can be tapped where they reach past its sides, into its box's
+/// padding.
+class InAppStackView: UIStackView {
+    override func point(inside point: CGPoint, with event: UIEvent?) -> Bool {
+        super.point(inside: point, with: event) || arrangedSubviews.contains { !$0.isHidden && $0.point(inside: convert(point, to: $0), with: event) }
+    }
+}
+
+/// A row of nothing but buttons. When one's words don't fit on a line, at a larger text size
+/// for example, the buttons stack instead, each as wide as the row, the primary on top.
+final class InAppButtonRow: InAppStackView {
+    private let buttons: [InAppButton]
+    private let stackedOrder: [InAppButton]
+    private let components: [ButtonComponent]
+    private weak var box: UIView?
+    private var isStacked = false
+    private var rowAlignment: UIStackView.Alignment = .fill
+    private var rowDistribution: UIStackView.Distribution = .fill
+    private var stackedWidths: [NSLayoutConstraint] = []
+
+    init(_ row: Container, buttons: [InAppButton], in box: UIView) {
+        self.buttons = buttons
+        self.box = box
+        components = row.children.compactMap { if case .button(let button) = $0.kind { return button } else { return nil } }
+        let primary = zip(buttons, components).filter { $0.1.variant == .primary }.map(\.0)
+        stackedOrder = primary + buttons.filter { button in !primary.contains { $0 === button } }
+        super.init(frame: .zero)
+        for button in buttons { addArrangedSubview(button) }
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layoutSubviews() {
+        // Not for the tick a button shows for a moment once it has copied.
+        if let box, box.superview != nil, !buttons.contains(where: \.showsCopied) {
+            let room = box.layoutMarginsGuide.layoutFrame.width
+            if room > 0 { stack(!fits(room)) }
+        }
+        super.layoutSubviews()
+    }
+
+    /// Whether every button's words fit on one line, side by side in `room`. Those that fill
+    /// share what the rest leave equally.
+    private func fits(_ room: CGFloat) -> Bool {
+        var needed = spacing * CGFloat(buttons.count - 1), filling: CGFloat = 0, widest: CGFloat = 0
+        for (button, component) in zip(buttons, components) {
+            let words = button.oneLineWidth
+            switch component.width {
+            case .fill:
+                filling += 1
+                widest = max(widest, words)
+            case .fixed(let width):
+                if words > CGFloat(width) { return false }
+                needed += CGFloat(width)
+            default: needed += words
+            }
+        }
+        return needed + filling * widest <= room + 0.5
+    }
+
+    private func stack(_ stacks: Bool) {
+        guard stacks != isStacked, let box, let outside = box.superview else { return }
+        isStacked = stacks
+        if stacks { (rowAlignment, rowDistribution) = (alignment, distribution) }
+        axis = stacks ? .vertical : .horizontal
+        alignment = stacks ? .fill : rowAlignment
+        distribution = stacks ? .fill : rowDistribution
+        // Read, and reached from a keyboard, in the order drawn.
+        for (index, button) in (stacks ? stackedOrder : buttons).enumerated() {
+            insertArrangedSubview(button, at: index)
+            bringSubviewToFront(button)
+        }
+        for (button, component) in zip(buttons, components) where component.width == .fit { button.keepsToOneLine(!stacks) }
+        if stackedWidths.isEmpty {
+            stackedWidths = [widthAnchor.constraint(equalTo: box.layoutMarginsGuide.widthAnchor)]
+            // A row as wide as its buttons takes the width there is, unless it's beside
+            // something else.
+            if (outside as? UIStackView)?.axis != .horizontal {
+                let whole = box.widthAnchor.constraint(equalTo: outside.widthAnchor)
+                whole.priority = .defaultHigh
+                stackedWidths.append(whole)
+            }
+        }
+        for constraint in stackedWidths { constraint.isActive = stacks }
+    }
+}
+
+extension InAppButton {
+    /// Its width with its words on one line.
+    fileprivate var oneLineWidth: CGFloat {
+        let most = CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+        return ceil(titleLabel?.sizeThatFits(most).width ?? 0) + contentEdgeInsets.left + contentEdgeInsets.right
+    }
+
+    /// On one line it's as wide as its words, which end in "…" if they must; otherwise it's
+    /// as wide as it's made, and they wrap.
+    fileprivate func keepsToOneLine(_ keeps: Bool) {
+        // Below a text's longest word (999): only once the text beside it can wrap no
+        // further does the label shorten.
+        setContentCompressionResistancePriority(keeps ? .required - 2 : .defaultHigh, for: .horizontal)
+        setContentHuggingPriority(keeps ? .required - 1 : .defaultLow, for: .horizontal)
+        let lineBreak: NSLineBreakMode = keeps ? .byTruncatingTail : .byWordWrapping
+        titleLabel?.numberOfLines = keeps ? 1 : 0
+        titleLabel?.lineBreakMode = lineBreak
+        guard let words = currentAttributedTitle, words.length > 0 else { return }
+        // The words' own paragraph style overrides the label's.
+        let title = NSMutableAttributedString(attributedString: words)
+        let style = (words.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle
+        guard let style else { return }
+        style.lineBreakMode = lineBreak
+        title.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: title.length))
+        setAttributedTitle(title, for: .normal)
+        invalidateIntrinsicContentSize()
+    }
+}
+
+/// A button's words from its sides.
+private let linkPadding: CGFloat = 16
+
+extension Component {
+    /// Where it goes by the close button, first in a step. Tabs and a question with no label
+    /// shown need their width; a checkbox's words end before the button, as text does.
+    fileprivate var placeByClose: InAppComponentBuilder.ContentUnderClose.Place {
+        switch kind {
+        case .image, .video, .html: return .under
+        case .tabs, .choicePicker, .textField: return .below
+        default: return .before
+        }
+    }
+
+    /// Its words are centred, so what it gives up at one side it gives up at the other.
+    fileprivate var isCentred: Bool {
+        switch kind {
+        case .text(let text): return text.align == .center
+        case .countdown(let countdown): return countdown.align == .center
+        case .column(let column): return column.align == .center || column.children.contains(where: \.isCentred)
+        default: return false
+        }
+    }
+}
+
+extension Box {
+    /// It has a background or an edge that can be seen.
+    fileprivate var isDrawn: Bool { backgroundColor != nil || gradient != nil || borderColor != nil || effects.borderWidth != nil }
+}
+
+extension Container {
+    /// Drawn as wide as what it holds, such as "New" over a picture.
+    fileprivate var isBadge: Bool { !asksToFill && box.isDrawn }
+}
+
+extension Component {
+    fileprivate var asksToFill: Bool {
+        switch kind {
+        case .row(let container), .column(let container): return container.asksToFill
+        default: return false
+        }
+    }
+
+    fileprivate var hasFixedWidth: Bool {
+        let width: Size
+        switch kind {
+        case .row(let container), .column(let container): width = container.width
+        case .button(let button): width = button.width
+        case .divider(let divider): width = divider.width
+        default: return false
+        }
+        if case .fixed = width { return true } else { return false }
+    }
+}
+
+extension ButtonComponent {
+    /// A link with nothing drawn round it and no padding of its own: its words line up with
+    /// the text above and below.
+    fileprivate var isPlainLink: Bool {
+        variant == .link && width == .fit && padding == nil && backgroundColor == nil && borderColor == nil
+    }
 }
 #endif

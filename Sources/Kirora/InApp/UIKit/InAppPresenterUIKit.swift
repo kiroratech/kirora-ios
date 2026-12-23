@@ -34,7 +34,7 @@ final class UIKitInAppPresenter: InAppPresenter {
 private enum Transition {
     static let enter = 0.25
     static let exit = 0.25
-    static let calm = 0.15
+    static let reducedMotion = 0.15
     static let step = 0.25
     // The design's curves: in decelerates, out accelerates, a step does both.
     static let enterCurve = UICubicTimingParameters(controlPoint1: CGPoint(x: 0.2, y: 0), controlPoint2: CGPoint(x: 0, y: 1))
@@ -42,9 +42,9 @@ private enum Transition {
     static let stepCurve = UICubicTimingParameters(controlPoint1: CGPoint(x: 0.4, y: 0), controlPoint2: CGPoint(x: 0.2, y: 1))
 
     /// `motion` and `duration`, or for someone who asked for less motion, a quick fade.
-    static func calmed(_ motion: InAppMessage.Motion, _ duration: Double) -> (motion: InAppMessage.Motion, duration: Double) {
+    static func reducingMotion(_ motion: InAppMessage.Motion, _ duration: Double) -> (motion: InAppMessage.Motion, duration: Double) {
         if motion == .none { return (.none, 0) }
-        return UIAccessibility.isReduceMotionEnabled ? (.fade, calm) : (motion, duration)
+        return UIAccessibility.isReduceMotionEnabled ? (.fade, reducedMotion) : (motion, duration)
     }
 
     static func run(_ duration: Double, _ curve: UICubicTimingParameters, _ animations: @escaping () -> Void, completion: (() -> Void)? = nil) {
@@ -87,7 +87,7 @@ final class InAppMessageController: NSObject, InAppDrawing {
     /// What VoiceOver had in focus before the message took it.
     private var focusBefore: AnyObject?
     /// The step's html documents still loading, and the wait that gives up on them.
-    private var awaited: [InAppHTMLView] = []
+    private var awaitedDocuments: [InAppHTMLView] = []
     private var documentWait: Task<Void, Never>?
     /// What keeps a message that closes by itself open: a finger on it, a field being typed
     /// in, VoiceOver on one of its controls, or a list or full-screen video open over it.
@@ -183,7 +183,7 @@ final class InAppMessageController: NSObject, InAppDrawing {
         if mode == .banner, message.display.closable {
             card.addGestureRecognizer(BannerSwipe(target: self, action: #selector(swiped(_:))))
         }
-        card.addGestureRecognizer(HoldNoticer { [weak self] inside in self?.hold(.touch, inside) })
+        card.addGestureRecognizer(HoldRecognizer { [weak self] inside in self?.hold(.touch, inside) })
 
         // Seen while its own scene is in front: with two windows side by side, the other
         // one going to the background doesn't hide it, and its own going does.
@@ -241,8 +241,8 @@ final class InAppMessageController: NSObject, InAppDrawing {
     private func drawFirstStep() {
         drawStep(display.stepId)
         if mode == .tooltip, let host {
-            let placer = InAppTooltipPlacer(frame, message: message, host: host) { [weak self] in self?.display.stepId ?? "" }
-            placer.waiting = { [weak self] in self?.display.waitingForElement ?? false }
+            let placer = InAppTooltipPlacer(frame, message: message, host: host) { [weak self] in self?.display.shownStepId ?? "" }
+            placer.waiting = { [weak self] in self?.display.isBetweenSteps ?? false }
             placer.onMove = { [weak self] in self?.tooltipMoved() }
             placer.onElementGone = { [weak self] in self?.elementGone() }
             self.placer = placer
@@ -260,13 +260,13 @@ final class InAppMessageController: NSObject, InAppDrawing {
     private func waitForDocuments(_ loaded: @escaping () -> Void) {
         documentWait?.cancel()
         documentWait = nil
-        awaited = builder.html.filter { document in
+        awaitedDocuments = builder.html.filter { document in
             !sequence(first: document as UIView, next: \.superview).prefix { $0 !== card }.contains { $0.isHidden }
         }
-        guard !awaited.isEmpty else { return loaded() }
-        for document in awaited {
+        guard !awaitedDocuments.isEmpty else { return loaded() }
+        for document in awaitedDocuments {
             document.onLoad = { [weak self] in
-                guard let self, self.awaited.allSatisfy(\.loaded) else { return }
+                guard let self, self.awaitedDocuments.allSatisfy(\.loaded) else { return }
                 self.documentWait?.cancel()
                 loaded()
             }
@@ -285,7 +285,7 @@ final class InAppMessageController: NSObject, InAppDrawing {
         display.start(self)
         // A countdown already at zero closes it as it starts.
         guard !display.isGone else { return }
-        let (motion, duration) = Transition.calmed(message.enter, Transition.enter)
+        let (motion, duration) = Transition.reducingMotion(message.enter, Transition.enter)
         card.transform = enterTransform(motion)
         Transition.run(duration, Transition.enterCurve) {
             self.card.alpha = 1
@@ -341,14 +341,17 @@ final class InAppMessageController: NSObject, InAppDrawing {
         step.root = step.root.withoutBorder
         for video in builder.videos { video.pause() }
         for document in builder.html { document.stop() }
+        // While its field is still in the message, so it's heard to end.
+        stepView?.endEditing(true)
         stepView?.removeFromSuperview()
         let count = message.stepCount(stepId)
         progress.text = count?.shown
         progress.accessibilityLabel = count?.spoken
         let split = pinsButtons && mode.interrupts ? step.root.lastButtons : nil
         if let split { step.root = split.rest }
-        let view = builder.build(step, header: count == nil ? nil : progress)
+        let view = builder.build(step, header: count == nil ? nil : progress, underClose: frame.closeIsOverContent)
         content.addArrangedSubview(view)
+        builder.contentUnderClose.forEach(frame.keepClear)
         view.direct(rightToLeft: message.rightToLeft)
         stepView = view
         frame.setFooter(split.map { builder.view($0.buttons, parentAxis: .vertical) })
@@ -364,8 +367,8 @@ final class InAppMessageController: NSObject, InAppDrawing {
     }
 
     func showStep(_ stepId: String, back: Bool) {
-        let calm = UIAccessibility.isReduceMotionEnabled
-        let motion = calm ? .none : message.stepMotion
+        let reduceMotion = UIAccessibility.isReduceMotionEnabled
+        let motion = reduceMotion ? .none : message.stepMotion
         guard motion != .none, let old = stepView?.snapshotView(afterScreenUpdates: false) else {
             drawStep(stepId)
             stepDrawn()
@@ -401,10 +404,10 @@ final class InAppMessageController: NSObject, InAppDrawing {
         waitForDocuments {}
     }
 
-    func showProblems(_ problems: [(questionId: String, message: String)]) {
+    func showProblems(_ problems: [(key: String, message: String)]) {
         var first: InAppQuestionView?
-        for (questionId, words) in problems {
-            guard let view = builder.questions[questionId] else { continue }
+        for (key, words) in problems {
+            guard let view = builder.questions[key] else { continue }
             view.show(problem: words)
             if first == nil { first = view }
         }
@@ -431,7 +434,7 @@ final class InAppMessageController: NSObject, InAppDrawing {
         documentWait?.cancel()
         for video in builder.videos { video.pause() }
         for document in builder.html { document.stop() }
-        let (motion, duration) = Transition.calmed(message.exit, Transition.exit)
+        let (motion, duration) = Transition.reducingMotion(message.exit, Transition.exit)
         Transition.run(started ? duration : 0, Transition.exitCurve, {
             self.card.alpha = 0
             self.overlay.alpha = 0
@@ -454,10 +457,8 @@ final class InAppMessageController: NSObject, InAppDrawing {
         checkInView()
     }
 
-    /// The tooltip's element went for good: back to waiting for it. Not while the next step
-    /// waits for its own element: the display gives it time, then ends the tour itself.
+    /// The tooltip's element went for good: back to waiting for it.
     private func elementGone() {
-        guard !display.waitingForElement else { return }
         // The SDK hears it first, or it would ask Kirora again for one that can't show.
         InAppElements.check()
         display.remove(.putBack)
@@ -519,7 +520,7 @@ final class InAppMessageController: NSObject, InAppDrawing {
     private func startWatchingVisibility() {
         checkInView()
         // A tooltip's is checked as it follows its element.
-        guard mode == .inline || message.display.autoDismiss != nil else { return }
+        guard mode == .inline || message.closesByItself else { return }
         let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -563,7 +564,7 @@ final class InAppMessageController: NSObject, InAppDrawing {
 }
 
 /// Notes when a finger is on the message, so a message that closes by itself waits.
-private final class HoldNoticer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+private final class HoldRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
     private let changed: @MainActor (Bool) -> Void
 
     init(_ changed: @escaping @MainActor (Bool) -> Void) {

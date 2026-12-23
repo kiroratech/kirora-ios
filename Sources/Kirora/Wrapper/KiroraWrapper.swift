@@ -332,3 +332,27 @@ struct UncheckedSendable<Value>: @unchecked Sendable {
     let value: Value
     init(_ value: Value) { self.value = value }
 }
+
+@_spi(Wrapper)
+extension Kirora {
+    /// ``identify(_:)`` for a wrapper, whose calls arrive one after the other without waiting.
+    /// It takes its place before this returns: a ``startLogout()`` made next signs this user
+    /// out, and what's tracked meanwhile waits for them. (With another user still signed in, and
+    /// no logout between, it's that user's until this one is signed in.) It signs in once the
+    /// logouts called before it have finished, so their user's events still go as theirs.
+    ///
+    /// The task ends, or fails, as ``identify(_:)`` does.
+    public func startIdentify(_ userToken: String? = nil) -> Task<Void, Error> {
+        startIdentify(userToken, after: logoutsUnderWay)
+    }
+
+    /// ``logout()`` for a wrapper. It takes its place before this returns: nothing tracked
+    /// next joins the user signing out. The task ends as ``logout()`` does.
+    public func startLogout() -> Task<Void, Never> { beginLogout() }
+
+    /// ``setPushConsent(_:)`` for a wrapper. Whose choice it is is fixed before this returns:
+    /// the user signed in, or the one a ``startIdentify(_:)`` under way signs in. It's never
+    /// recorded for a user from a later one. The task ends, or fails, as
+    /// ``setPushConsent(_:)`` does.
+    public func startSetPushConsent(_ granted: Bool) -> Task<Void, Error> { beginSetPushConsent(granted) }
+}

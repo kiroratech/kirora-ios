@@ -50,6 +50,8 @@ public final class Kirora: @unchecked Sendable {
     private let adoption = Locked<(user: SignedInUser, keys: Set<String>)?>(nil)
     /// Logouts, one after another.
     private let logouts = InTurn()
+    /// Push choices, one after another, so the last one made is the one Kirora keeps.
+    private let pushConsents = InTurn()
 
     /// Starts the client. Never throws and never blocks the app's launch: a bad option is
     /// logged, and the client then sends nothing.
@@ -141,7 +143,7 @@ public final class Kirora: @unchecked Sendable {
                 requestPush: { await push.requestPermission() == .granted },
                 recordMarketingConsent: { user in
                     guard let client = client.value, !client.destroyed else { return }
-                    do { try await client.sendPushConsent(true, as: user) } catch { log.error("Marketing consent not recorded", error) }
+                    do { try await client.pushConsents.run { try await client.sendPushConsent(true, as: user) } } catch { log.error("Marketing consent not recorded", error) }
                 },
                 signedIn: { [identity] in identity.user },
                 log: log
@@ -161,6 +163,7 @@ public final class Kirora: @unchecked Sendable {
             deps.pushUnasked = { await push.status() == .unanswered }
             deps.visit = { tracker.visitNumber }
             deps.session = { tracker.currentSessionId }
+            deps.appVersion = { [deviceInfo = environment.deviceInfo] in deviceInfo.appVersion() }
             inApp = InAppController(InApp(deps))
             inAppLeftovers = nil
         } else {
@@ -174,9 +177,10 @@ public final class Kirora: @unchecked Sendable {
         lifecycle = environment.lifecycle
         lifecycleEvents = LifecycleEvents(store: store, deviceInfo: environment.deviceInfo)
         // A sign-in Kirora never accepted gives back the events it adopted.
-        let queue = self.queue, adoption = self.adoption
+        let tracker = self.tracker, adoption = self.adoption
         api.onTokenRefused.withLock { hook in
-            hook = { user in
+            // Weak: the tracker leads back to `api`, which keeps this.
+            hook = { [weak tracker] user in
                 guard !user.confirmed,
                       let adopted = adoption.withLock({ current -> Set<String>? in
                           guard current?.user === user else { return nil }
@@ -184,7 +188,7 @@ public final class Kirora: @unchecked Sendable {
                           return current?.keys
                       })
                 else { return }
-                queue.release(adopted, owner: user.subject)
+                tracker?.giveBack(adopted, adoptedBy: user)
             }
         }
 
@@ -228,12 +232,16 @@ public final class Kirora: @unchecked Sendable {
     ///   one too, and ``KiroraError`` itself with no token and no `fetchUserToken`, or an
     ///   `apiUrl` that isn't an address. A push registration that fails is logged.
     public func identify(_ userToken: String? = nil) async throws {
-        guard !destroyed else { return }
-        if let problem = api.urlProblem { throw KiroraError(problem) }
-        do {
-            try await identity.signIn(token: userToken) { [weak self] in try await self?.onSignedIn() }
-        } catch {
-            throw asKiroraError(error)
+        try await startIdentify(userToken, after: nil).value
+    }
+
+    /// ``identify(_:)``, called before this returns; it first waits for `earlier`, if any.
+    func startIdentify(_ userToken: String?, after earlier: Task<Void, Never>?) -> Task<Void, Error> {
+        guard !destroyed else { return Task {} }
+        if let problem = api.urlProblem { return Task { throw KiroraError(problem) } }
+        let signIn = identity.startSignIn(token: userToken, after: earlier) { [weak self] in try await self?.onSignedIn() }
+        return Task {
+            do { try await signIn.value } catch { throw asKiroraError(error) }
         }
     }
 
@@ -244,14 +252,15 @@ public final class Kirora: @unchecked Sendable {
     /// can't be reached, the SDK keeps trying to detach the device in the background, and
     /// the user is forgotten all the same.
     public func logout() async {
-        // One at a time, each after the last, with its own deadline: a logout's wait for a
-        // sign-in is its own.
-        try? await logouts.run { await self.logOut(by: Date().addingTimeInterval(self.logoutWait)) }
+        await beginLogout().value
     }
 
-    private func logOut(by deadline: Date) async {
-        guard !destroyed else { return }
-        let identity = self.identity
+    /// The logouts called so far, for what must come after them.
+    var logoutsUnderWay: Task<Void, Never>? { logouts.latest }
+
+    /// ``logout()``, begun before this returns: what's tracked next is the next user's.
+    func beginLogout() -> Task<Void, Never> {
+        guard !destroyed else { return Task {} }
         // Events waiting for a sign-in may be the outgoing user's, signed in to the SDK or
         // not (an app that restored its own session): never the next user's. Held now, for
         // a sign-in already under way at most, so what's tracked during the logout, or a
@@ -259,16 +268,25 @@ public final class Kirora: @unchecked Sendable {
         // Nothing tracked from now on joins whoever is signed in, or whoever a sign-in under
         // way signs in: it waits for the next user. An identify() made during the logout
         // comes after it, and stays.
-        let (current, signIn, call) = tracker.holdWaitingEvents(beginningLogout: identity.beginLogout)
-        if let current { tracker.endSession(ownedBy: current.subject) }
+        let logout = tracker.beginLogout()
+        // One at a time, each after the last, with its own deadline: a logout's wait for a
+        // sign-in is its own.
+        let turn = logouts.start { await self.finish(logout, by: Date().addingTimeInterval(self.logoutWait)) }
+        return Task { _ = try? await turn.value }
+    }
+
+    private func finish(_ logout: Identity.Logout, by deadline: Date) async {
+        guard !destroyed else { return }
+        let identity = self.identity
         // Otherwise that sign-in's push registration could land after the detachment.
-        let signInSettled = await finish(by: deadline) { _ = try? await signIn?.value }
+        let signInSettled = await finish(by: deadline) { _ = try? await logout.signIn?.value }
         // Still waiting for its token: it never signs anyone in now, so it can't bring the
         // user back after this logout. Whoever is signed in is signed out as usual.
-        if !signInSettled { identity.abandonSignIn(call) }
-        let signedIn = identity.leavingUser
-        // Dropped once a sign-in under way has had its chance to adopt them.
-        tracker.releaseHeldEvents(forgettingOnlyOnSignedInVisits: signedIn == nil)
+        if !signInSettled { identity.abandonSignIn(logout.call) }
+        let signedIn = identity.leavingUser(in: logout)
+        // Dropped once a sign-in under way has had its chance to adopt them. If it signed no
+        // one in, they were still tracked as its user's, so never the next one's.
+        tracker.releaseHeldEvents(of: logout, forgettingOnlyOnSignedInVisits: signedIn == nil && !logout.isSignInUnderWay)
         // Their messages leave the screen first, as on the web, so none shows while the
         // logout waits below; their inbox and unsent in-app reports go too. A sign-in during
         // the logout starts them again, after this. With nobody signed in, what the last
@@ -414,23 +432,33 @@ public final class Kirora: @unchecked Sendable {
     ///   for its refusal or a server error, ``UserTokenError``, or ``KiroraError`` itself when
     ///   it couldn't be reached or nobody is signed in. Ask again later.
     public func setPushConsent(_ granted: Bool) async throws {
-        await identity.settled()
-        guard !destroyed else { return }
-        do {
-            try await sendPushConsent(granted, as: identity.user)
-        } catch {
-            throw asKiroraError(error)
+        try await beginSetPushConsent(granted).value
+    }
+
+    /// ``setPushConsent(_:)``, whose choice it is fixed before this returns.
+    func beginSetPushConsent(_ granted: Bool) -> Task<Void, Error> {
+        guard !destroyed else { return Task {} }
+        let finding = identity.startFindingUser()
+        return pushConsents.start {
+            let user = await finding.value
+            guard !self.destroyed else { return }
+            guard let user else { throw KiroraError("push consent not recorded: nobody is signed in") }
+            do {
+                try await self.sendPushConsent(granted, as: user)
+            } catch {
+                throw asKiroraError(error)
+            }
         }
     }
 
-    /// Records `user`'s choice with their token, whoever is signed in by then. Nil sends
-    /// as whoever is signed in now.
-    fileprivate func sendPushConsent(_ granted: Bool, as user: SignedInUser?) async throws {
+    /// Records `user`'s choice with their token, whoever is signed in by then. Only in its
+    /// turn, by ``pushConsents``.
+    fileprivate func sendPushConsent(_ granted: Bool, as user: SignedInUser) async throws {
         try await Identity.$callerHearsFailures.withValue(true) {
             try await api.request("PUT", "/push-consent", body: JSONValue.object(["granted": .bool(granted)]), as: user)
         }
         // The user's choice, for getState(): kept only while they're the one signed in.
-        if let user, identity.user?.subject == user.subject {
+        if identity.user?.subject == user.subject {
             store.setJSON(RecordedPushConsent(user: user.subject, granted: granted), for: StorageKeys.pushConsent)
         }
     }

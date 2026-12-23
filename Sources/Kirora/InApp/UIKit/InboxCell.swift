@@ -72,7 +72,7 @@ final class InboxCell: UITableViewCell {
     /// The unread dot and the options button, level with the middle of the title's first line.
     private lazy var levelWithTitle = [dot, optionsButton].map { $0.centerYAnchor.constraint(equalTo: titleLabel.firstBaselineAnchor) }
     private lazy var pictureRatio = picture.heightAnchor.constraint(equalTo: picture.widthAnchor, multiplier: 0.5)
-    private var onButton: (KiroraInboxMessageButton) -> Void = { _ in }
+    private var onButton: (KiroraInboxButtonType) -> Void = { _ in }
     private var onOptions: () -> Void = {}
     private var onImageFailed: (String) -> Void = { _ in }
     private var shownId: String?
@@ -192,7 +192,7 @@ final class InboxCell: UITableViewCell {
     /// `failedImages`: addresses that couldn't be loaded, left out with no gap.
     func show(
         _ message: KiroraInboxMessage, colors: Colors, optionsLabel: String, unreadLabel: String, actions: [InboxOption], failedImages: Set<String>,
-        onButton: @escaping (KiroraInboxMessageButton) -> Void, onOptions: @escaping () -> Void, onImageFailed: @escaping (String) -> Void
+        onButton: @escaping (KiroraInboxButtonType) -> Void, onOptions: @escaping () -> Void, onImageFailed: @escaping (String) -> Void
     ) {
         self.onImageFailed = onImageFailed
         self.onButton = onButton
@@ -257,7 +257,7 @@ final class InboxCell: UITableViewCell {
             view.contentEdgeInsets = UIEdgeInsets(top: 10, left: 16, bottom: 10, right: 16)
             view.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             view.refreshColors()
-            let which: KiroraInboxMessageButton = index == 0 ? .primary : .secondary
+            let which: KiroraInboxButtonType = index == 0 ? .primary : .secondary
             view.onTap = { [weak self] in self?.onButton(which) }
             view.focusRing = colors.accent
             buttons.addSubview(view)

@@ -73,3 +73,29 @@ extension Component {
         return copy
     }
 }
+
+/// The height of a custom HTML document's view, which follows the document's. A document can
+/// follow the view's in turn (`100vh`), so a change that only answers the view's is told
+/// apart, by the rule the web SDK has.
+struct HTMLDocumentHeight {
+    /// The height it was given last, and by how much more than before.
+    private var shown = 0.0
+    private var grew = 0.0
+    /// How many times running it grew by the same amount because the view had.
+    private var echoes = 0
+
+    /// The document is `height` tall now; `viewResized`: only the view's height had just
+    /// changed. Answers the view's new height, or nil to leave it.
+    mutating func reported(_ height: Double, viewResized: Bool) -> Double? {
+        let growth = height - shown
+        // As tall as the view (`100vh`) and a little more, it would grow for ever. One that
+        // does still does when the view's width changes.
+        echoes = (viewResized || echoes > 2) && growth > 0 && growth == grew ? echoes + 1 : 0
+        // Shorter only because the view is (`90vh`), it would shrink for ever.
+        let shrinks = viewResized && growth < 0
+        guard height > 0, echoes < 3, !shrinks else { return nil }
+        shown = height
+        grew = growth
+        return min(height, 2000)
+    }
+}

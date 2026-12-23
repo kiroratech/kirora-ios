@@ -85,52 +85,70 @@ struct InboxEntry: Sendable, Equatable, Codable {
     /// Words and addresses of an entry together, at most (format 18).
     static let maxBytes = 2048
 
-    /// Reads an `inbox` event's `{ delivery, read, deletable }`; nil when it can't be held.
-    static func read(_ event: JSONValue) -> InboxEntry? {
-        let delivery = event["delivery"]
-        guard let display = delivery?["display"], display["mode"]?.stringValue == "inbox",
-              isReadableFormat(delivery?["format"]), let format = delivery?["format"]?.stringValue, isOurMajor(format),
-              // None of what only a message on screen has.
-              !["steps", "theme", "pageRules", "animation", "trigger"].contains(where: { delivery?[$0] != nil }),
-              let messageId = formatId(delivery?["messageId"]),
-              let dispatchId = formatId(delivery?["dispatchId"]),
-              let revision = delivery?["revision"]?.intValue, revision >= 1,
-              let expiresAt = delivery?["expiresAt"]?.stringValue.flatMap(parseServerTime),
-              let sentAt = display["sentAt"]?.stringValue.flatMap(parseServerTime),
-              let language = formatText(delivery?["language"], 2...35),
-              let title = formatText(display["title"], 1...120)
-        else { return nil }
-        func optional(_ value: JSONValue?, _ read: (JSONValue?) -> String?) -> (ok: Bool, value: String?) {
-            guard let value else { return (true, nil) }
-            let text = read(value)
-            return (text != nil, text)
+    /// Why an entry can't be held, for the log: never its words.
+    struct LeftOut: Error, Equatable {
+        /// Nil when the id itself can't be read.
+        let messageId: String?
+        /// The field that isn't valid, or what else is wrong.
+        let reason: String
+    }
+
+    /// Reads an `inbox` event's `{ delivery, read, deletable }`; throws `LeftOut` when it
+    /// can't be held.
+    static func read(_ event: JSONValue) throws -> InboxEntry {
+        let delivery = event["delivery"], display = delivery?["display"]
+        let id = formatId(delivery?["messageId"])
+        func leftOut(_ reason: String) -> LeftOut { LeftOut(messageId: id, reason: reason) }
+        func required<Value>(_ value: Value?, _ field: String) throws -> Value {
+            guard let value else { throw leftOut(field) }
+            return value
         }
-        let body = optional(display["body"]) { formatText($0, 1...2048) }
-        let imageUrl = optional(display["imageUrl"], httpsAddress)
-        let iconUrl = optional(display["iconUrl"], httpsAddress)
-        let actionUrl = optional(display["actionUrl"]) { formatText($0, 1...2048) }
-        let iconColor = optional(display["iconColor"], inboxColor)
-        let iconBackgroundColor = optional(display["iconBackgroundColor"], inboxColor)
-        guard body.ok, imageUrl.ok, iconUrl.ok, actionUrl.ok, iconColor.ok, iconBackgroundColor.ok else { return nil }
+        func optional(_ field: String, _ read: (JSONValue?) -> String?) throws -> String? {
+            guard let value = display?[field] else { return nil }
+            return try required(read(value), field)
+        }
+        guard display?["mode"]?.stringValue == "inbox" else { throw leftOut("mode") }
+        guard isReadableFormat(delivery?["format"]), let format = delivery?["format"]?.stringValue, isOurMajor(format) else {
+            throw leftOut("format")
+        }
+        // None of what only a message on screen has.
+        if let field = ["steps", "theme", "pageRules", "animation", "trigger"].first(where: { delivery?[$0] != nil }) {
+            throw leftOut(field)
+        }
+        let messageId = try required(id, "messageId")
+        let dispatchId = try required(formatId(delivery?["dispatchId"]), "dispatchId")
+        let revision = try required(delivery?["revision"]?.intValue.flatMap { $0 >= 1 ? $0 : nil }, "revision")
+        let expiresAt = try required(delivery?["expiresAt"]?.stringValue.flatMap(parseServerTime), "expiresAt")
+        let sentAt = try required(display?["sentAt"]?.stringValue.flatMap(parseServerTime), "sentAt")
+        let language = try required(formatText(delivery?["language"], 2...35), "language")
+        let title = try required(formatText(display?["title"], 1...120), "title")
+        let body = try optional("body") { formatText($0, 1...2048) }
+        let imageUrl = try optional("imageUrl", httpsAddress)
+        let iconUrl = try optional("iconUrl", httpsAddress)
+        let actionUrl = try optional("actionUrl") { formatText($0, 1...2048) }
+        let iconColor = try optional("iconColor", inboxColor)
+        let iconBackgroundColor = try optional("iconBackgroundColor", inboxColor)
         var buttons: [Button] = []
-        if let list = display["buttons"] {
-            guard case .array(let items) = list, (1...2).contains(items.count) else { return nil }
-            for item in items {
-                guard let title = formatText(item["title"], 1...60), let url = formatText(item["url"], 1...2048) else { return nil }
-                buttons.append(Button(title: title, url: url))
+        if let list = display?["buttons"] {
+            guard case .array(let items) = list, (1...2).contains(items.count) else { throw leftOut("buttons") }
+            buttons = try items.map { item in
+                Button(
+                    title: try required(formatText(item["title"], 1...60), "buttons"),
+                    url: try required(formatText(item["url"], 1...2048), "buttons")
+                )
             }
         }
-        let words = [title, body.value, imageUrl.value, iconUrl.value, actionUrl.value].compactMap { $0 }
+        let words = [title, body, imageUrl, iconUrl, actionUrl].compactMap { $0 }
             + buttons.flatMap { [$0.title, $0.url] }
-        guard words.reduce(0, { $0 + $1.utf8.count }) <= maxBytes else { return nil }
+        guard words.reduce(0, { $0 + $1.utf8.count }) <= maxBytes else { throw leftOut("size") }
         let direction = delivery?["direction"]?.stringValue
         return InboxEntry(
             messageId: messageId, dispatchId: dispatchId, revision: revision,
             expiresAt: expiresAt, sentAt: sentAt, language: language,
             direction: direction == "rtl" ? "rtl" : "ltr",
-            title: title, body: body.value, imageUrl: imageUrl.value, iconUrl: iconUrl.value,
-            iconColor: iconColor.value, iconBackgroundColor: iconBackgroundColor.value,
-            actionUrl: actionUrl.value, buttons: buttons,
+            title: title, body: body, imageUrl: imageUrl, iconUrl: iconUrl,
+            iconColor: iconColor, iconBackgroundColor: iconBackgroundColor,
+            actionUrl: actionUrl, buttons: buttons,
             read: event["read"] == .bool(true), deletable: event["deletable"] == .bool(true)
         )
     }
@@ -151,10 +169,13 @@ func formatId(_ value: JSONValue?) -> String? {
 }
 
 func isFormatId(_ id: String) -> Bool {
-    (1...64).contains(id.utf8.count) && id.utf8.allSatisfy { byte in
-        (0x30...0x39).contains(byte) || (0x41...0x5A).contains(byte) || (0x61...0x7A).contains(byte)
-            || byte == 0x5F || byte == 0x2D
-    }
+    (1...64).contains(id.utf8.count) && id.utf8.allSatisfy(isFormatIdByte)
+}
+
+/// An ASCII letter or digit, a hyphen or an underscore.
+func isFormatIdByte(_ byte: UInt8) -> Bool {
+    (0x30...0x39).contains(byte) || (0x41...0x5A).contains(byte) || (0x61...0x7A).contains(byte)
+        || byte == 0x5F || byte == 0x2D
 }
 
 /// Whether `format` has the major version this SDK draws, ``inAppFormat``'s.

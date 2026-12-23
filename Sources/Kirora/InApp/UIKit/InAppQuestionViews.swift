@@ -5,14 +5,17 @@ import UIKit
 /// (format 10.2). What the contact enters goes to the display at once, and is drawn again
 /// from it when the step is drawn again.
 class InAppQuestionView: UIView {
-    let questionId: String
-    let asked: Asked
+    let info: QuestionInfo
     let style: InAppStyle
     /// Not owned: the builder owns its question views.
     private(set) weak var builder: InAppComponentBuilder?
     var display: InAppDisplay? { builder?.display }
 
     private let stack = UIStackView()
+    /// The label shown over the control, which can end sooner than the control does.
+    private(set) var headline: UIView?
+    /// From the label to the control, at least.
+    static let labelGap: CGFloat = 6
     private let problem = UILabel()
     private let problemFont: UIFont
     /// Holds the problem, in from the start as far as the control's words: the board's 16
@@ -22,33 +25,33 @@ class InAppQuestionView: UIView {
     /// Shows the problem in the error colour while there is one.
     private(set) var hasProblem = false
 
-    init(asked: Asked, builder: InAppComponentBuilder) {
-        questionId = asked.questionId
-        self.asked = asked
+    init(info: QuestionInfo, builder: InAppComponentBuilder) {
+        self.info = info
         style = builder.style
         self.builder = builder
         problemFont = builder.style.font(size: 14, style: .footnote)
         super.init(frame: .zero)
         stack.axis = .vertical
         // 6 from the label to the control and from the control to its problem.
-        stack.spacing = 6
+        stack.spacing = Self.labelGap
         addSubview(stack)
         pinEdges(stack, to: self)
-        if asked.showLabel {
+        if info.showLabel {
             let label = UILabel()
             label.numberOfLines = 0
             label.adjustsFontForContentSizeCategory = true
-            let attributes = style.attributes(asked.style, size: 16, weight: .semibold, lineHeight: 22.0 / 16, color: style.text)
-            let words = NSMutableAttributedString(string: style.words(asked.label, asked.style), attributes: attributes)
+            let attributes = style.attributes(info.style, size: 16, weight: .semibold, lineHeight: 22.0 / 16, color: style.text)
+            let words = NSMutableAttributedString(string: style.words(info.label, info.style), attributes: attributes)
             // A required question's mark, in the error colour.
-            if asked.required {
+            if info.required {
                 var mark = attributes
                 mark[.foregroundColor] = style.error
                 words.append(NSAttributedString(string: " *", attributes: mark))
             }
             label.attributedText = words
             label.isAccessibilityElement = false
-            stack.addArrangedSubview(label)
+            headline = label
+            stack.addArrangedSubview(InAppFitHolder(label, spans: true, gives: .end))
         }
         problem.numberOfLines = 0
         problem.adjustsFontForContentSizeCategory = true
@@ -75,7 +78,7 @@ class InAppQuestionView: UIView {
 
     /// Adds the control under the label, and the problem under it, `indent` in from the
     /// start (a checkbox's, under its words). `gap`: from the label to the control.
-    func add(_ control: UIView, indent: CGFloat = 0, gap: CGFloat = 6, icon: Bool = true) {
+    func add(_ control: UIView, indent: CGFloat = 0, gap: CGFloat = InAppQuestionView.labelGap, icon: Bool = true) {
         problemIcon.isHidden = !icon
         if let label = stack.arrangedSubviews.last { stack.setCustomSpacing(gap, after: label) }
         stack.addArrangedSubview(control)
@@ -84,7 +87,7 @@ class InAppQuestionView: UIView {
     }
 
     /// The name VoiceOver reads for the control: the label, and "required" when it is.
-    var spokenLabel: String { asked.required ? "\(asked.label), required" : asked.label }
+    var spokenLabel: String { info.required ? "\(info.label), required" : info.label }
 
     func show(problem message: String?) {
         hasProblem = message != nil
@@ -101,7 +104,7 @@ class InAppQuestionView: UIView {
 
     /// Clears the problem once the contact changes the entry.
     func entered(_ entry: Entry) {
-        display?.entered(questionId, entry)
+        display?.entered(info.key, entry)
         if hasProblem { show(problem: nil) }
     }
 }
@@ -119,7 +122,7 @@ final class InAppChoiceView: InAppQuestionView {
     init(_ picker: ChoicePicker, builder: InAppComponentBuilder) {
         self.picker = picker
         options = picker.shuffle ? picker.options.shuffled() : picker.options
-        super.init(asked: picker.asked, builder: builder)
+        super.init(info: picker.info, builder: builder)
         add(controls(), gap: 8)
         refresh()
         // VoiceOver says the question as it moves in to the options; a dropdown says it
@@ -131,7 +134,7 @@ final class InAppChoiceView: InAppQuestionView {
     }
 
     private var chosen: [OptionValue] {
-        if case .chosen(let values)? = display?.entry(questionId) { return values }
+        if case .chosen(let values)? = display?.entry(info.key) { return values }
         return []
     }
 
@@ -164,20 +167,7 @@ final class InAppChoiceView: InAppQuestionView {
             for option in options { flow.addSubview(optionButton(option, mark: false)) }
             column.addArrangedSubview(flow)
         case .scale:
-            // The numbers wrap, 6 to a row.
-            let grid = UIStackView()
-            grid.axis = .vertical
-            grid.spacing = 4
-            for start in stride(from: 0, to: options.count, by: 6) {
-                let row = UIStackView()
-                row.axis = .horizontal
-                row.spacing = 4
-                row.distribution = .fillEqually
-                for option in options[start..<min(start + 6, options.count)] { row.addArrangedSubview(optionButton(option, mark: false)) }
-                // A short last row keeps the cells' width.
-                for _ in 0..<(6 - row.arrangedSubviews.count) where options.count > 6 { row.addArrangedSubview(UIView()) }
-                grid.addArrangedSubview(row)
-            }
+            let grid = InAppScaleView(options.map { optionButton($0, mark: false) }, border: style.border)
             column.addArrangedSubview(grid)
         case .stars, .emoji:
             let row = UIStackView()
@@ -235,10 +225,10 @@ final class InAppChoiceView: InAppQuestionView {
     }
 
     private func optionButton(_ option: ChoicePicker.Option, mark: Bool) -> OptionButton {
-        let button = OptionButton(option: option, style: style, mark: mark ? (picker.multiple ? .box : .circle) : nil, kind: picker.style, textStyle: picker.asked.style)
+        let button = OptionButton(option: option, style: style, mark: mark ? (picker.multiple ? .box : .circle) : nil, kind: picker.style, textStyle: picker.info.style)
         button.onTap = { [weak self] in self?.toggle(option.value) }
         // Read as "2 of 3".
-        button.accessibilityValue = "\(optionViews.count + 1) of \(options.count)"
+        button.accessibilityValue = builder?.message.place(optionViews.count + 1, of: options.count)
         optionViews.append(button)
         return button
     }
@@ -283,7 +273,7 @@ final class InAppChoiceView: InAppQuestionView {
         if let dropdown {
             let label = options.first { values.contains($0.value) }?.label
             // The placeholder in the text at 65%.
-            let attributes = style.attributes(picker.asked.style, size: 16, weight: .regular, lineHeight: 22.0 / 16, color: label == nil ? style.text.withAlphaComponent(0.65) : style.text)
+            let attributes = style.attributes(picker.info.style, size: 16, weight: .regular, lineHeight: 22.0 / 16, color: label == nil ? style.text.withAlphaComponent(0.65) : style.text)
             dropdown.setAttributedTitle(NSAttributedString(string: label ?? picker.placeholder ?? "Choose an option", attributes: attributes), for: .normal)
             dropdown.accessibilityLabel = spokenLabel
             dropdown.accessibilityValue = label
@@ -302,23 +292,23 @@ final class InAppChoiceView: InAppQuestionView {
         guard let presenter = window?.rootViewController?.topmost else { return }
         if options.count > InAppListPicker.searchable {
             // A question that isn't required is emptied by its first row, its placeholder.
-            let empties = !picker.asked.required && !chosen.isEmpty
+            let empties = !picker.info.required && !chosen.isEmpty
             let first = empties ? [InAppListPicker.Row(title: picker.placeholder ?? "Choose an option")] : []
             let current = options.firstIndex { chosen.contains($0.value) }.map { $0 + first.count }
-            InAppListPicker.present(first + options.map { .init(title: $0.label) }, title: asked.label, chosen: current, from: presenter) { [weak self] row in
+            InAppListPicker.present(first + options.map { .init(title: $0.label) }, title: info.label, chosen: current, from: presenter) { [weak self] row in
                 guard let self else { return }
                 if empties, row == 0 { return self.empty() }
                 self.toggle(self.options[row - first.count].value)
             }
             return
         }
-        let sheet = UIAlertController(title: asked.label, message: nil, preferredStyle: .actionSheet)
+        let sheet = UIAlertController(title: info.label, message: nil, preferredStyle: .actionSheet)
         for option in options {
             sheet.addAction(UIAlertAction(title: option.label, style: .default) { [weak self] _ in self?.toggle(option.value) })
         }
         // A question that isn't required is emptied again by choosing its placeholder, as
         // on the web.
-        if !picker.asked.required, !chosen.isEmpty {
+        if !picker.info.required, !chosen.isEmpty {
             sheet.addAction(UIAlertAction(title: picker.placeholder ?? "Choose an option", style: .default) { [weak self] _ in
                 self?.empty()
             })
@@ -346,6 +336,11 @@ final class OptionButton: InAppButton {
     private let textStyle: TextStyle
     private let markView: InAppMarkView?
     private var detailLabel: UILabel?
+    /// One of a scale's joined cells: its row draws the edges, except the chosen one's.
+    var isJoined = false {
+        didSet { if isJoined != oldValue { layer.borderWidth = edgeWidth } }
+    }
+    private var edgeWidth: CGFloat { isJoined && !isSelected ? 0 : 1 }
     var symbol: String? { didSet { set(chosen: isSelected, problem: false) } }
 
     init(option: ChoicePicker.Option, style: InAppStyle, mark: Mark?, kind: ChoicePicker.Style, textStyle: TextStyle) {
@@ -364,7 +359,11 @@ final class OptionButton: InAppButton {
             widthAnchor.constraint(equalToConstant: 48).isActive = true
             heightAnchor.constraint(equalToConstant: 48).isActive = true
         case .scale:
-            heightAnchor.constraint(greaterThanOrEqualToConstant: 48).isActive = true
+            // Placed by its row, on one line: a number too wide for its cell is made smaller.
+            titleLabel?.numberOfLines = 1
+            titleLabel?.adjustsFontSizeToFitWidth = true
+            titleLabel?.minimumScaleFactor = 0.5
+            titleLabel?.baselineAdjustment = .alignCenters
         default:
             heightAnchor.constraint(greaterThanOrEqualToConstant: mark == nil ? 44 : 48).isActive = true
             widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
@@ -409,6 +408,7 @@ final class OptionButton: InAppButton {
     /// 12 by 16 inside; past the mark and 12 more at the start, and clear of the detail at
     /// the end.
     private func insets() -> UIEdgeInsets {
+        if kind == .scale { return UIEdgeInsets(top: 12, left: 2, bottom: 12, right: 2) }
         let start: CGFloat = markView == nil ? (kind == .chips ? 16 : 8) : 16 + 22 + 12
         let end: CGFloat = detailLabel.map { 32 + $0.intrinsicContentSize.width } ?? (kind == .chips ? 16 : markView == nil ? 8 : 16)
         let vertical: CGFloat = kind == .stars ? 0 : 12
@@ -436,7 +436,8 @@ final class OptionButton: InAppButton {
         var title = symbol ?? option.label
         if filled, kind == .chips { title = "\u{2713} " + title }
         let size: Double = kind == .emoji ? 30 : 16
-        let attributes = style.attributes(textStyle, size: size, weight: .regular, lineHeight: 22.0 / 16, color: textStyle.textColor != nil && !filled ? style.color(textStyle.textColor) ?? color : color)
+        var attributes = style.attributes(textStyle, size: size, weight: .regular, lineHeight: 22.0 / 16, color: textStyle.textColor != nil && !filled ? style.color(textStyle.textColor) ?? color : color)
+        if kind == .scale { attributes = attributes.onOneLine }
         if kind == .stars {
             // A 36 point star: outlined in the border colour, or filled with the accent.
             let configuration = UIImage.SymbolConfiguration(pointSize: 30, weight: .light)
@@ -461,7 +462,9 @@ final class OptionButton: InAppButton {
             backgroundColor = filled ? style.accent : nil
             // A problem shows on a listed option's mark, not on its edge.
             edge = chosen ? style.accent : style.border
-            layer.borderWidth = 1
+            layer.borderWidth = edgeWidth
+            // Its edge over its neighbours' where a scale's cells are joined.
+            layer.zPosition = chosen ? 1 : 0
         }
         refreshColors()
         accessibilityTraits = chosen ? [.button, .selected] : .button
@@ -534,8 +537,8 @@ final class InAppMarkView: UIView {
 }
 
 /// Lays its subviews out in rows, wrapping, as chips do.
-final class InAppFlowView: UIView {
-    private let spacing: CGFloat
+class InAppFlowView: UIView {
+    let spacing: CGFloat
 
     init(spacing: CGFloat) {
         self.spacing = spacing
@@ -545,7 +548,8 @@ final class InAppFlowView: UIView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    private func arrange(width: CGFloat, apply: Bool) -> CGFloat {
+    /// Its height at `width`; `apply` places its views.
+    func arrange(width: CGFloat, apply: Bool) -> CGFloat {
         var x: CGFloat = 0, y: CGFloat = 0, rowHeight: CGFloat = 0
         let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
         for view in subviews {
@@ -578,9 +582,101 @@ final class InAppFlowView: UIView {
         }
     }
 
+    /// Its views, placed by their frames, are measured again at a new text size.
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        guard previous?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory else { return }
+        setNeedsLayout()
+        invalidateIntrinsicContentSize()
+    }
+
     override var intrinsicContentSize: CGSize {
         CGSize(width: UIView.noIntrinsicMetric, height: arrange(width: bounds.width > 0 ? bounds.width : 300, apply: false))
     }
+}
+
+/// A scale's cells (format 6.8): apart, at least 32 wide, where they fit on one row;
+/// otherwise joined, down to 24 wide; only past that on more rows.
+final class InAppScaleView: InAppFlowView {
+    private let cells: [OptionButton]
+    /// Joined cells' outline and the lines between them, drawn once: two cells' own edges
+    /// over each other would be darker.
+    private let lines = CAShapeLayer()
+    private let border: UIColor
+
+    init(_ cells: [OptionButton], border: UIColor) {
+        self.cells = cells
+        self.border = border
+        super.init(spacing: 4)
+        lines.fillColor = nil
+        lines.lineWidth = 1
+        layer.addSublayer(lines)
+        refreshColors()
+        for cell in cells {
+            cell.translatesAutoresizingMaskIntoConstraints = true
+            addSubview(cell)
+        }
+    }
+
+    override func arrange(width: CGFloat, apply: Bool) -> CGFloat {
+        guard !cells.isEmpty, width > 0 else { return 0 }
+        let fitting = max(Int((width + spacing) / (32 + spacing)), 1)
+        let joined = cells.count > fitting && width / CGFloat(cells.count) >= 24
+        // Spread evenly, so no number is left alone on the last row.
+        let rows = joined ? 1 : (cells.count + fitting - 1) / fitting
+        let perRow = (cells.count + rows - 1) / rows
+        let gap = joined ? 0 : spacing
+        let cellWidth = (width - gap * CGFloat(perRow - 1)) / CGFloat(perRow)
+        let height = cells.map { max($0.intrinsicContentSize.height, 48) }.max() ?? 48
+        if apply {
+            let rtl = effectiveUserInterfaceLayoutDirection == .rightToLeft
+            let pixel = 1 / max(traitCollection.displayScale, 1)
+            for (index, cell) in cells.enumerated() {
+                let place = index % perRow, start = CGFloat(place) * (cellWidth + gap)
+                // To whole pixels, joined cells sharing one edge.
+                let from = (start / pixel).rounded() * pixel
+                let shared: CGFloat = joined && place < perRow - 1 ? 1 : 0
+                let to = ((start + cellWidth) / pixel).rounded() * pixel + shared
+                cell.frame = CGRect(x: rtl ? width - to : from, y: CGFloat(index / perRow) * (height + spacing), width: to - from, height: height)
+                cell.layer.maskedCorners = joined ? corners(first: index == 0, last: index == cells.count - 1, rtl: rtl) : .all
+                cell.isJoined = joined
+            }
+            drawLines(joined: joined, height: height)
+        }
+        return CGFloat(rows) * (height + spacing) - spacing
+    }
+
+    private func drawLines(joined: Bool, height: CGFloat) {
+        guard joined else { return lines.path = nil }
+        let outline = CGRect(x: 0, y: 0, width: bounds.width, height: height).insetBy(dx: 0.5, dy: 0.5)
+        let path = UIBezierPath(roundedRect: outline, cornerRadius: max(cells[0].layer.cornerRadius - 0.5, 0))
+        for cell in cells where cell.frame.minX > 0.5 {
+            path.move(to: CGPoint(x: cell.frame.minX + 0.5, y: 1))
+            path.addLine(to: CGPoint(x: cell.frame.minX + 0.5, y: height - 1))
+        }
+        lines.path = path.cgPath
+    }
+
+    private func refreshColors() {
+        lines.strokeColor = border.resolvedColor(with: traitCollection).cgColor
+    }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        refreshColors()
+    }
+
+    /// Only the ends of a joined row are round.
+    private func corners(first: Bool, last: Bool, rtl: Bool) -> CACornerMask {
+        var corners: CACornerMask = []
+        if rtl ? last : first { corners.formUnion([.layerMinXMinYCorner, .layerMinXMaxYCorner]) }
+        if rtl ? first : last { corners.formUnion([.layerMaxXMinYCorner, .layerMaxXMaxYCorner]) }
+        return corners
+    }
+}
+
+extension CACornerMask {
+    fileprivate static let all: CACornerMask = [.layerMinXMinYCorner, .layerMaxXMinYCorner, .layerMinXMaxYCorner, .layerMaxXMaxYCorner]
 }
 
 // MARK: - Text fields
@@ -597,7 +693,7 @@ final class InAppTextFieldView: InAppQuestionView {
         self.field = field
         locale = Locale(identifier: builder.message.language)
         input = InAppTextInput(style: builder.style, lines: field.lines)
-        super.init(asked: field.asked, builder: builder)
+        super.init(info: field.info, builder: builder)
         input.placeholder = field.placeholder
         input.maxLength = field.maxLength
         input.accessibilityLabel = spokenLabel
@@ -622,7 +718,7 @@ final class InAppTextFieldView: InAppQuestionView {
         case "tel": input.contentType = .telephoneNumber
         default: break
         }
-        if case .text(let typed)? = builder.display?.entry(field.asked.questionId) { input.text = typed }
+        if case .text(let typed)? = builder.display?.entry(field.info.key) { input.text = typed }
         input.onChange = { [weak self] typed in self?.entered(.text(typed)) }
         if field.countries != nil {
             // One box: the country code and a chevron, a line, then the number.
@@ -674,7 +770,7 @@ final class InAppTextFieldView: InAppQuestionView {
             title: nil, chosen: countries.firstIndex { $0.country.letters == current }, from: presenter
         ) { [weak self] row in
             guard let self else { return }
-            self.display?.entered(countryKey(self.questionId), .text(countries[row].country.letters))
+            self.display?.entered(countryKey(self.info.questionId), .text(countries[row].country.letters))
             self.showCountry()
         }
     }
@@ -886,9 +982,9 @@ final class InAppCheckboxView: InAppQuestionView {
 
     init(_ box: Checkbox, builder: InAppComponentBuilder) {
         mark = InAppMarkView(style: builder.style, box: true, size: 24)
-        super.init(asked: Asked(
-            questionId: box.asked.questionId, label: box.asked.label, showLabel: false, required: box.asked.required,
-            requiredMessage: box.asked.requiredMessage, style: box.asked.style
+        super.init(info: QuestionInfo(
+            questionId: box.info.questionId, key: box.info.key, label: box.info.label, showLabel: false, required: box.info.required,
+            requiredMessage: box.info.requiredMessage, style: box.info.style
         ), builder: builder)
         let row = UIStackView()
         row.axis = .horizontal
@@ -903,12 +999,12 @@ final class InAppCheckboxView: InAppQuestionView {
         button.addSubview(mark)
         mark.leadingAnchor.constraint(equalTo: button.leadingAnchor).isActive = true
         button.onTap = { [weak self] in self?.toggle() }
-        button.accessibilityLabel = box.asked.label
+        button.accessibilityLabel = box.info.label
         row.addArrangedSubview(button)
         let label = InAppTextView(style: style)
-        let base = style.attributes(box.asked.style, size: 16, weight: .regular, lineHeight: 22.0 / 16, color: style.text)
-        let words = builder.spans(box.spans, text: box.asked.label + (box.asked.required ? " *" : ""), base: base, textStyle: box.asked.style)
-        label.set(words, maxLines: nil) { [weak self] actions in self?.display?.activate(self?.questionId ?? "checkbox", actions) }
+        let base = style.attributes(box.info.style, size: 16, weight: .regular, lineHeight: 22.0 / 16, color: style.text)
+        let words = builder.spans(box.spans, text: box.info.label + (box.info.required ? " *" : ""), base: base, textStyle: box.info.style)
+        label.set(words, maxLines: nil) { [weak self] actions in self?.display?.activate(self?.info.questionId ?? "checkbox", actions) }
         // A tap on the words ticks it, unless it's on a link.
         label.addGestureRecognizer(InAppTap(ignoring: { [weak label] in label?.hasLink(at: $0.location(in: label)) == true }) { [weak self] in
             self?.toggle()
@@ -923,7 +1019,7 @@ final class InAppCheckboxView: InAppQuestionView {
     }
 
     private var ticked: Bool {
-        if case .ticked(true)? = display?.entry(questionId) { return true }
+        if case .ticked(true)? = display?.entry(info.key) { return true }
         return false
     }
 

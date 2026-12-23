@@ -9,17 +9,27 @@ import WebKit
 /// nothing, may not navigate, and whose policy allows no network but HTTPS images and
 /// fonts. Its only way out is `kirora.perform(action)`, whose action is checked.
 final class InAppHTMLView: UIView, WKNavigationDelegate, WKScriptMessageHandler, WKUIDelegate {
-    /// Runs first in the document: `kirora.perform(action)`, its height for a component
-    /// without one, and links within the page, which WebKit would take for a navigation.
+    /// Runs first in the document: `kirora.perform(action)`, and links within the page, which
+    /// WebKit would take for a navigation.
     private static let bridge = """
     window.kirora={perform:function(a){var u=navigator.userActivation;\
     webkit.messageHandlers.kirora.postMessage({kind:"perform",action:a,active:u?u.isActive:null})}};\
-    addEventListener("load",function(){var e=document.documentElement,\
-    s=function(){webkit.messageHandlers.kirora.postMessage({kind:"height",height:e.scrollHeight})};s();\
-    if(window.ResizeObserver)new ResizeObserver(s).observe(e)});\
     addEventListener("click",function(v){var a=v.target.closest&&v.target.closest('a[href^="#"]');if(!a)return;\
     v.preventDefault();var i=decodeURIComponent(a.getAttribute("href").slice(1)),t=i&&document.getElementById(i);\
     if(t)t.scrollIntoView()});
+    """
+
+    /// The document's height, for a component without one: where its lowest element ends, as
+    /// `scrollHeight` is never less than the view's own height. It goes with whether only the
+    /// view's height has just changed.
+    private static let heightReport = """
+    addEventListener("load",function(){var r=false,w=innerWidth,e=document.documentElement,\
+    s=function(){var h=0;document.querySelectorAll("*").forEach(function(n){\
+    h=Math.max(h,n.getBoundingClientRect().bottom+scrollY)});\
+    webkit.messageHandlers.kirora.postMessage({kind:"height",height:Math.min(e.scrollHeight,Math.ceil(h)),resized:r})};s();\
+    addEventListener("resize",function(){r=w===(w=innerWidth);\
+    requestAnimationFrame(function(){setTimeout(function(){r=false})})});\
+    if(window.ResizeObserver)new ResizeObserver(s).observe(e)});
     """
 
     /// How long the document may take to load before the message gives up (format 17.4).
@@ -30,6 +40,7 @@ final class InAppHTMLView: UIView, WKNavigationDelegate, WKScriptMessageHandler,
     private var web: WKWebView?
     private let fixedHeight: Int?
     private var height: NSLayoutConstraint?
+    private var documentHeight = HTMLDocumentHeight()
     private let onAction: (JSONValue, Bool) -> Void
     private var touchedAt = Date.distantPast
     private var loads = 0
@@ -46,7 +57,9 @@ final class InAppHTMLView: UIView, WKNavigationDelegate, WKScriptMessageHandler,
         configuration.mediaTypesRequiringUserActionForPlayback = .all
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         let controller = WKUserContentController()
-        controller.addUserScript(WKUserScript(source: Self.bridge, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        for script in document.height == nil ? [Self.bridge, Self.heightReport] : [Self.bridge] {
+            controller.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         // Held weakly: the controller would otherwise keep this view alive.
         controller.add(WeakMessageHandler(self), name: "kirora")
         configuration.userContentController = controller
@@ -64,7 +77,7 @@ final class InAppHTMLView: UIView, WKNavigationDelegate, WKScriptMessageHandler,
         height.isActive = true
         self.height = height
         // Touches are noted, never taken: the document gets them all.
-        let touch = TouchNoticer { [weak self] in self?.touchedAt = Date() }
+        let touch = TouchRecognizer { [weak self] in self?.touchedAt = Date() }
         web.addGestureRecognizer(touch)
         self.web = web
         let policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src https:; font-src https:; form-action 'none'"
@@ -109,8 +122,10 @@ final class InAppHTMLView: UIView, WKNavigationDelegate, WKScriptMessageHandler,
             let active = (body["active"] as? Bool) ?? true
             onAction(action, recent && active)
         case "height":
-            guard fixedHeight == nil, let value = body["height"] as? Double, value > 0 else { return }
-            height?.constant = CGFloat(min(value, 2000))
+            guard fixedHeight == nil, let value = body["height"] as? Double,
+                  let shown = documentHeight.reported(value, viewResized: body["resized"] as? Bool ?? false)
+            else { return }
+            height?.constant = CGFloat(shown)
         default:
             break
         }
@@ -151,7 +166,7 @@ private final class WeakMessageHandler: NSObject, WKScriptMessageHandler {
 }
 
 /// Notes each touch on a view without taking it from the view's own handling.
-private final class TouchNoticer: UIGestureRecognizer, UIGestureRecognizerDelegate {
+private final class TouchRecognizer: UIGestureRecognizer, UIGestureRecognizerDelegate {
     private let noticed: @MainActor () -> Void
 
     init(_ noticed: @escaping @MainActor () -> Void) {

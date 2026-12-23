@@ -18,7 +18,9 @@
 - Actions: links (`https` and the new `linkSchemes` option, through `handleDeepLink`),
   steps, submit, track, close, push permission, saving an attribute, a rating prompt,
   copying text, snooze, showing the next message, completing a response, and app
-  actions through the new `handleInAppAction` option.
+  actions through the new `handleInAppAction` option. A link or an app action can carry
+  the option the user chose.
+- A step can close the message by itself after a set time, such as a thank-you.
 - Timing: a message's screens (from `trackScreenView(_:)`), its delay and its trigger
   event. A message on screen goes back to waiting when the app moves to a screen its
   rules don't name, unless it's a modal or fullscreen message the user has typed or
@@ -51,12 +53,14 @@
 - The inbox's own words, such as "Mark all as read", come from your workspace's inbox
   settings, in the user's language where you've given it.
 - The inbox starts with the newest 100 messages. The list loads older ones as the user
-  scrolls down; for your own list, use `hasMore` in `KiroraInboxChange` and
+  scrolls down; for your own list, use `hasMore` in `KiroraInboxState` and
   `fetchNextInboxPage()`. The unread count always covers the whole inbox.
 - The look of the inbox button and list can be set in code, over the workspace's theme:
   the new `inboxTheme` option and `setInboxTheme(_:)`, with colours, a font, a text size,
   and light or dark mode.
 - Pulling down the inbox while it's offline connects again at once.
+- With in-app messages on, the SDK sends your app's version when it connects, so segments
+  can find users on an old version even if they never allowed push.
 - The inbox panel closes when a message's link opens in your app, so the screen it opens
   isn't hidden behind the panel. It stays open when a browser or another app opens the
   link. While it's open, new messages wait until it closes. After 5 seconds without a
@@ -79,7 +83,8 @@
 - `addInAppListener(_:)` hears messages shown, clicked, dismissed and failed.
 - For the React Native and Flutter SDKs: links in messages and the inbox reach the app's
   JavaScript or Dart link handler, an inline message's height can be followed, and a tour
-  can scroll to a Flutter widget.
+  can scroll to a Flutter widget. `startIdentify(_:)` and `startLogout()` keep calls in
+  order without waiting for each, so an event never goes to the wrong user.
 - CocoaPods: `Kirora` now links WebKit, AVFoundation, StoreKit and SwiftUI, which iOS
   provides.
 - `logout()` takes the user's messages off screen and closes the inbox first, before it
@@ -88,6 +93,14 @@
 
 ### Fixed
 
+- If `logout()` ran while `identify()` was still waiting for a token that came too late,
+  events tracked in between could go to the next user to sign in. They're now deleted.
+- If Kirora refused a user's token as they signed out, their events could go to the next
+  user to sign in. They're now deleted.
+- A `setPushConsent()` followed at once by `logout()` and another `identify()` could record
+  the choice for the wrong user. It's now always the user's it was called for.
+- If the user withdrew tracking consent while the SDK was waiting for a new user token, one
+  last batch of events could still be sent. It no longer is.
 - After `logout()`, a Wi-Fi sign-in page could stop the SDK from removing the device's push
   registration, so the signed-out user's notifications kept arriving. The SDK now tries
   again.

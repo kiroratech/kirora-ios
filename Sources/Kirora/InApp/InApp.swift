@@ -36,6 +36,8 @@ actor InApp {
         var visit: @Sendable () -> Int = { 0 }
         /// Kirora's session now, if there's one: a visit is saved with it.
         var session: @Sendable () -> String? = { nil }
+        /// The app's version, as a push registration sends it.
+        var appVersion: @Sendable () -> String? = { nil }
     }
 
     /// A message waiting to be shown.
@@ -160,7 +162,7 @@ actor InApp {
     nonisolated let deps: Dependencies
     private var user: SignedInUser?
     /// Whose reports may be made now: read from the presenter's thread.
-    private nonisolated let reportingAs = Locked<String?>(nil)
+    private nonisolated let reportingSubject = Locked<String?>(nil)
     /// The stream stopped for this sign-in: a token failed, or Kirora refused this SDK.
     private var stopped = false
     /// Kirora answered `IN_APP_DISABLED`: not asked again in this run of the app.
@@ -199,7 +201,7 @@ actor InApp {
     /// Opens when the stream connects, or the user it was for goes: on-demand asks wait.
     private var streamConnected: Gate?
     /// Kirora's clock less this device's, from its latest answer (format 3.2).
-    private var offset: Double?
+    private var serverClockOffset: Double?
     /// The message being confirmed or on screen in each place: one at a time in each.
     private var showing: [String: String] = [:]
     /// The visit now, and the banner and inline messages reported displayed in it (format
@@ -222,7 +224,7 @@ actor InApp {
     private var reconnectWait: Task<Void, Never>?
     /// The wait before reconnecting is one Kirora asked for, which coming back online
     /// doesn't cut short.
-    private var kiroraWait = false
+    private var waitSetByServer = false
     private var wake: Task<Void, Never>?
     private var inboxWake: Task<Void, Never>?
 
@@ -268,7 +270,7 @@ actor InApp {
         case .flush:
             break
         case .online:
-            if !kiroraWait { reconnectWait?.cancel() }
+            if !waitSetByServer { reconnectWait?.cancel() }
             evaluate()
             deps.reports.send(now: true)
         case .trackingWithdrawn:
@@ -304,14 +306,16 @@ actor InApp {
         let sdk = sdkIdentity.current
         return SDKDetails(
             platform: sdk.platform, sdkVersion: sdk.releaseVersion,
-            format: inAppFormat, placements: deps.scene.placementsSeen
+            format: inAppFormat, placements: deps.scene.placementsSeen,
+            app: deps.appVersion().flatMap(SDKDetails.App.init)
         )
     }
 
-    /// The messages held, for tests.
+    // For tests only.
     var heldMessageIds: [String] { heldInOrder.map(\.delivery.messageId) }
     var currentStateVersion: Int? { stateVersion }
     var isStreamOpen: Bool { streamId != nil }
+
     /// Somebody is signed in, and in-app messages aren't off for the workspace.
     var hasInbox: Bool { user != nil && !disabled && !destroyed }
 
@@ -334,7 +338,7 @@ actor InApp {
             await signOut(current.subject)
         }
         self.user = user
-        reportingAs.withLock { $0 = user.subject }
+        reportingSubject.withLock { $0 = user.subject }
         stopped = false
         inboxStatus = disabled ? .off : .loading
         if !disabled { restore(user.subject) }
@@ -349,7 +353,7 @@ actor InApp {
         if let subject {
             if user?.subject == subject {
                 user = nil
-                reportingAs.withLock { $0 = nil }
+                reportingSubject.withLock { $0 = nil }
                 stopped = false
                 await forget()
             }
@@ -449,7 +453,8 @@ actor InApp {
             inbox.endPage()
             return false
         }
-        inbox.addPage(page, next: answer?["meta"]?["pagination"]?["nextCursor"]?.stringValue, cursor: cursor, now: kiroraNow)
+        let leftOut = inbox.addPage(page, next: answer?["meta"]?["pagination"]?["nextCursor"]?.stringValue, cursor: cursor, now: serverNow)
+        leftOut.forEach(note)
         inboxSaved()
         return inbox.nextCursor != cursor
     }
@@ -469,7 +474,7 @@ actor InApp {
         if stream == nil {
             stopped = false
             connectIfWanted()
-        } else if !kiroraWait {
+        } else if !waitSetByServer {
             reconnectWait?.cancel()
         }
     }
@@ -480,9 +485,9 @@ actor InApp {
         stream = nil
         reconnectWait?.cancel()
         reconnectWait = nil
-        kiroraWait = false
+        waitSetByServer = false
         streamId = nil
-        inbox.cutOff(now: kiroraNow)
+        inbox.cutOff(now: serverNow)
         offlineTimer = nil
         // One stopped for good is still out of date when the app comes back.
         if inboxStatus == .offline, !stopped { inboxStatus = .ready }
@@ -515,8 +520,8 @@ actor InApp {
         while isCurrent(generation), let user, user.subject == subject {
             connectedAt = nil
             // A sync the last stream left before `ready` is dropped: this one starts afresh.
-            inbox.cutOff(now: kiroraNow)
-            let asked = Locked<Double?>(nil)
+            inbox.cutOff(now: serverNow)
+            let requestedWait = Locked<Double?>(nil)
             do {
                 let details = sdkDetails
                 // What this Connect carries: any found while it waits go once it's connected.
@@ -527,7 +532,7 @@ actor InApp {
                     as: user, idleTimeout: deps.timing.quiet + 15
                 )
                 guard isCurrent(generation) else { return }
-                try await read(body, generation: generation, asked: asked)
+                try await read(body, generation: generation, requestedWait: requestedWait)
             } catch {
                 guard isCurrent(generation) else { return }
                 let next = afterStreamError(error, as: user)
@@ -538,29 +543,31 @@ actor InApp {
                     await turnedOff()
                     return
                 }
-                if inboxStatus == .loading { inboxStatus = .failed }
                 guard next == .retry else {
                     stopped = true
                     // Nothing brings the list up to date now but a pull or a new sign-in.
                     offlineTimer = nil
+                    if inboxStatus == .loading { inboxStatus = .failed }
                     if inboxStatus == .ready { inboxStatus = .offline }
                     streamId = nil
                     stream = nil
                     return
                 }
                 let retryAfter = error.retryAfterSeconds
-                if retryAfter > 0 { asked.withLock { $0 = retryAfter } }
+                if retryAfter > 0 { requestedWait.withLock { $0 = retryAfter } }
             }
             guard isCurrent(generation) else { return }
             streamId = nil
+            // It failed, closed or went quiet before `ready`: "Try again" shows meanwhile.
+            if inboxStatus == .loading { inboxStatus = .failed }
             streamDown(generation)
             // Only a stream that lasted starts the waits over: one that drops as soon as it
             // connects, again and again, is tried less and less often.
             if let connectedAt, uptime() - connectedAt >= deps.timing.stable { backoff.succeeded() }
             let wait: Double
-            if let delay = asked.current {
+            if let delay = requestedWait.current {
                 wait = delay
-                kiroraWait = true
+                waitSetByServer = true
             } else {
                 wait = backoff.failed()
             }
@@ -570,13 +577,13 @@ actor InApp {
             // Stopped meanwhile: the wait now is another stream's.
             guard isCurrent(generation) else { return }
             reconnectWait = nil
-            kiroraWait = false
+            waitSetByServer = false
         }
     }
 
     /// Reads the stream until it ends, goes quiet for `timing.quiet`, or is cancelled.
     private nonisolated func read(
-        _ body: AsyncThrowingStream<Data, Error>, generation: Int, asked: Locked<Double?>
+        _ body: AsyncThrowingStream<Data, Error>, generation: Int, requestedWait: Locked<Double?>
     ) async throws {
         let heard = Locked(uptime())
         let reading = Task {
@@ -585,7 +592,7 @@ actor InApp {
                 heard.withLock { $0 = uptime() }
                 for event in try parser.feed(chunk) {
                     if let delay = await self.onStreamEvent(event, generation: generation) {
-                        asked.withLock { $0 = delay }
+                        requestedWait.withLock { $0 = delay }
                     }
                 }
             }
@@ -647,13 +654,16 @@ actor InApp {
             connectedAt = uptime()
             syncClock(data["serverTime"])
             sendDetailsIfNew()
-            inbox.connected(data, now: kiroraNow)
+            inbox.connected(data, now: serverNow)
+            if let look = data["inbox"], look != .null, InboxLook(look) == nil {
+                deps.log.debug("The workspace's inbox settings or theme aren't valid, so the inbox uses its default look")
+            }
             inboxSaved()
             evaluate()
         case "ready":
             // Kept only now, so a stream cut off part-way never leaves a version for
             // messages it didn't send.
-            inbox.ready(now: kiroraNow)
+            inbox.ready(now: serverNow)
             if let version = data["stateVersion"]?.intValue { stateVersion = version }
             // The messages first, so a list just loaded never looks empty.
             tellInbox()
@@ -665,14 +675,14 @@ actor InApp {
         case "recall":
             if let dispatchId = data["dispatchId"]?.stringValue { recall(dispatchId) }
         case "inbox":
-            if inbox.receive(data, now: kiroraNow) {
+            if let leftOut = inbox.receive(data, now: serverNow) {
+                note(leftOut)
+            } else if !inbox.receivingAll {
                 // While a full list arrives, the app hears it once, at `ready`.
-                if !inbox.receivingAll { inboxSaved() }
-            } else {
-                deps.log.debug("An inbox message was left out: it isn't valid")
+                inboxSaved()
             }
         case "inboxState":
-            inbox.state(data, now: kiroraNow)
+            inbox.state(data, now: serverNow)
             inboxSaved()
         case "reconnect":
             if let delayMs = data["delayMs"]?.doubleValue, delayMs >= 0 { return delayMs / 1000 }
@@ -682,13 +692,17 @@ actor InApp {
         return nil
     }
 
+    private func note(_ leftOut: InboxEntry.LeftOut) {
+        deps.log.debug("Inbox message \(leftOut.messageId ?? "with no valid id") was left out: \(leftOut.reason) isn't valid")
+    }
+
     private func syncClock(_ value: JSONValue?) {
         guard let serverTime = value?.stringValue.flatMap(parseServerTime) else { return }
-        offset = serverTime.timeIntervalSince(Date())
+        serverClockOffset = serverTime.timeIntervalSince(Date())
     }
 
     /// Kirora's time now, or nil until its clock is known.
-    private var kiroraNow: Date? { offset.map { Date().addingTimeInterval($0) } }
+    private var serverNow: Date? { serverClockOffset.map { Date().addingTimeInterval($0) } }
 
     // MARK: - Messages
 
@@ -815,11 +829,11 @@ actor InApp {
         // A tour that ended for the visit waits for the next.
         guard let entry = held[messageId], resumes[messageId]?.ended != true else { return (false, nil) }
         let message = entry.message
-        let asked = entry.progress.onDemand
-        let matches = message.fits(step(messageId), on: screen, onDemand: asked)
+        let onDemand = entry.progress.onDemand
+        let matches = message.fits(step(messageId), on: screen, onDemand: onDemand)
         var clock = entry.progress.clock
         // Asked for, or already shown: no delay or trigger to wait for, as on the web.
-        if asked || clock.shown { return (matches, nil) }
+        if onDemand || clock.shown { return (matches, nil) }
         defer { held[messageId]?.progress.clock = clock }
         let now = uptime()
         if message.trigger == nil {
@@ -858,10 +872,10 @@ actor InApp {
             held[messageId]?.progress.anchorSeen = true
         }
         // Expired only by Kirora's clock: this device's may be ahead.
-        if let offset {
+        if let serverClockOffset {
             var expired = false
             for (messageId, entry) in held where !onScreen.contains(messageId) {
-                let expiry = entry.delivery.expiresAt.addingTimeInterval(-offset)
+                let expiry = entry.delivery.expiresAt.addingTimeInterval(-serverClockOffset)
                 if expiry <= now {
                     held.removeValue(forKey: messageId)
                     resumes.removeValue(forKey: messageId)
@@ -984,7 +998,7 @@ actor InApp {
         case "notYet":
             // Kirora's time, read against Kirora's clock.
             let retryAt = answer?["retryAt"]?.stringValue.flatMap(parseServerTime)
-            held[messageId]?.notBefore = retryAt.map { $0.addingTimeInterval(-(offset ?? 0)) }
+            held[messageId]?.notBefore = retryAt.map { $0.addingTimeInterval(-(serverClockOffset ?? 0)) }
                 ?? Date().addingTimeInterval(deps.timing.retry)
             return
         case "doNotShow":
@@ -1051,7 +1065,7 @@ actor InApp {
             guard mayDraw(shown, session: session) else { return }
         }
         let visit = currentVisit()
-        let asked = held[messageId]?.progress.onDemand ?? false
+        let onDemand = held[messageId]?.progress.onDemand ?? false
         let once = message.display.mode.displayedOncePerVisit
         let kept = Locked<InAppResume?>(nil)
         let showing = InAppShowing(
@@ -1070,9 +1084,9 @@ actor InApp {
                 kept.withLock { $0 = resume }
                 Task { await self?.keep(messageId, kept, session: session) }
             },
-            expiresAt: shown.expiresAt.addingTimeInterval(-(offset ?? 0)),
+            expiresAt: shown.expiresAt.addingTimeInterval(-(serverClockOffset ?? 0)),
             scene: deps.scene,
-            fits: { [scene = deps.scene] stepId in message.fits(stepId, on: scene.screen, onDemand: asked) }
+            fits: { [scene = deps.scene] stepId in message.fits(stepId, on: scene.screen, onDemand: onDemand) }
         )
         let shownBefore = held[messageId]?.progress.wasShown ?? false
         held[messageId]?.progress.clock.shown = true
@@ -1236,11 +1250,11 @@ actor InApp {
         syncClock(answer?["serverTime"])
         guard answer?["decision"]?.stringValue == "show", let raw = answer?["delivery"] else { return }
         // What it starts belongs to no caller: a token failure later on is told to the app.
-        Identity.$callerHearsFailures.withValue(false) { showAsked(raw, session: session, user: user) }
+        Identity.$callerHearsFailures.withValue(false) { showOnDemandDelivery(raw, session: session, user: user) }
     }
 
     /// Shows a message asked for, as Kirora answered it.
-    private func showAsked(_ raw: JSONValue, session: Int, user: SignedInUser) {
+    private func showOnDemandDelivery(_ raw: JSONValue, session: Int, user: SignedInUser) {
         guard let delivery = receiveConfirmed(raw) else { return }
         // On screen now: left as it is, as on the web.
         guard removals[delivery.messageId] == nil else { return }
@@ -1379,7 +1393,7 @@ actor InApp {
     }
 
     private func tellInbox() {
-        deps.inboxChanged(inbox.list(now: kiroraNow), inbox.unreadCount, inbox.hasMore, inbox.look)
+        deps.inboxChanged(inbox.list(now: serverNow), inbox.unreadCount, inbox.hasMore, inbox.look)
         expireInboxLater()
     }
 
@@ -1389,8 +1403,8 @@ actor InApp {
         inboxWake?.cancel()
         inboxWake = nil
         // Nothing expires while a full list arrives; `ready` schedules it again.
-        guard let offset, !inbox.receivingAll, let next = inbox.nextExpiry else { return }
-        let wait = next.addingTimeInterval(-offset).timeIntervalSinceNow
+        guard let serverClockOffset, !inbox.receivingAll, let next = inbox.nextExpiry else { return }
+        let wait = next.addingTimeInterval(-serverClockOffset).timeIntervalSinceNow
         inboxWake = Task {
             await sleep(seconds: max(0, wait))
             guard !Task.isCancelled else { return }
@@ -1399,7 +1413,7 @@ actor InApp {
     }
 
     private func expireInbox() {
-        if inbox.expire(now: kiroraNow) { inboxSaved() } else { expireInboxLater() }
+        if inbox.expire(now: serverNow) { inboxSaved() } else { expireInboxLater() }
     }
 
     // MARK: - Reports and placements
@@ -1416,10 +1430,10 @@ actor InApp {
     /// consent, what the contact saw or did isn't kept (`InAppReport.Kind.isTracking`).
     private nonisolated func reporter(for subject: String, dispatchId: String?, extras: [String: String]) -> @Sendable (NewInAppReport) -> Void {
         let reports = deps.reports
-        let reportingAs = self.reportingAs
+        let reportingSubject = self.reportingSubject
         let signal = deps.signal
         return { new in
-            guard reportingAs.current == subject else { return }
+            guard reportingSubject.current == subject else { return }
             if let dispatchId, let kind = KiroraInAppEvent.Kind(of: new) {
                 signal(KiroraInAppEvent(
                     kind: kind, messageId: new.messageId, dispatchId: dispatchId,
@@ -1537,7 +1551,7 @@ actor InApp {
         // Destroyed, the file is the next client's.
         guard !destroyed else { return }
         loadClosed()
-        if let now = kiroraNow { closed = closed.filter { $0.value > now } }
+        if let now = serverNow { closed = closed.filter { $0.value > now } }
         var saved = Saved(closed: closed.mapValues(\.timeIntervalSince1970))
         if let user {
             saved.subject = user.subject
@@ -1546,8 +1560,8 @@ actor InApp {
             // Only once there's a list: an empty one saved while loading would come back as
             // an inbox with no messages.
             if inboxStatus == .ready || inboxStatus == .offline { saved.inbox = inbox.snapshot }
-            let asked = held.filter(\.value.progress.onDemand).keys.sorted()
-            saved.onDemand = asked.isEmpty ? nil : asked
+            let onDemandIds = held.filter(\.value.progress.onDemand).keys.sorted()
+            saved.onDemand = onDemandIds.isEmpty ? nil : onDemandIds
             let shown = held.filter(\.value.progress.wasShown).keys.sorted()
             saved.shown = shown.isEmpty ? nil : shown
             snoozed = snoozed.filter { $0.value > Date() }
@@ -1572,6 +1586,20 @@ struct SDKDetails: Encodable, Sendable, Equatable {
     let sdkVersion: String
     let format: String
     let placements: [String]
+    /// Left out when the app has no version.
+    let app: App?
+
+    /// The app and what it runs on, which a wrapper's name doesn't say. Segments find old
+    /// versions with it, also among contacts who never allowed push.
+    struct App: Encodable, Sendable, Equatable {
+        let platform = "ios"
+        let version: String
+
+        init?(version: String) {
+            guard !version.allSatisfy(\.isWhitespace) else { return nil }
+            self.version = version
+        }
+    }
 }
 
 private struct ConnectBody: Encodable, Sendable {

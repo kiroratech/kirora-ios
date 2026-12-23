@@ -25,7 +25,7 @@ struct WrapperTests {
         // A client sends the name it was created with.
         let server = FakeKirora()
         let identity = Identity(fetchUserToken: nil)
-        try await identity.signIn(token: userToken("u")) {}
+        try await identity.startSignIn(token: userToken("u")) {}.value
         let api = ClientAPI(
             clientKey: "kirora_pk_test", apiUrl: "https://api.test.kirora.io", identity: identity,
             transport: server, sdk: "kirora-flutter/0.3.1"

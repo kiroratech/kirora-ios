@@ -71,6 +71,9 @@ struct InAppMessage: Sendable, Equatable {
         let target: Target?
         /// Shown only on these screens.
         let screens: [ScreenRule]?
+        /// Seconds until the message closes by itself on this step, in place of the
+        /// display's (correction 25).
+        let autoDismiss: Double?
     }
 
     struct Target: Sendable, Equatable {
@@ -101,6 +104,9 @@ struct InAppMessage: Sendable, Equatable {
 
     func step(_ id: String) -> Step? { steps.first { $0.id == id } }
 
+    /// It closes by itself, on some step at least.
+    var closesByItself: Bool { display.autoDismiss != nil || steps.contains { $0.autoDismiss != nil } }
+
     /// The element a tooltip points at on step `stepId`.
     func elementId(on stepId: String) -> String? {
         step(stepId)?.target?.elementId ?? display.elementId
@@ -116,7 +122,7 @@ struct InAppAllowed: Sendable, Equatable {
 }
 
 /// A message checked: drawable, invalid, or using something this SDK can't draw.
-enum InAppChecked: Sendable, Equatable {
+enum InAppCheckResult: Sendable, Equatable {
     case drawable(InAppMessage)
     case invalid
     case unsupported(String)
@@ -261,6 +267,9 @@ struct Container: Sendable, Equatable {
     let label: String?
     /// A row whose children keep their own widths and scroll sideways (format 6.16).
     var scrollable = false
+    /// Its `width` says `fill`, rather than being left out: over a stack's picture, one left
+    /// out is as wide as what it holds.
+    var asksToFill = false
 }
 
 /// A bar filled `value` out of `max` (format 6.17), such as points towards a reward.
@@ -371,8 +380,11 @@ struct ButtonComponent: Sendable, Equatable {
 }
 
 /// What every question has (format 6.8, 6.9, 6.12).
-struct Asked: Sendable, Equatable {
+struct QuestionInfo: Sendable, Equatable {
     let questionId: String
+    /// What its entry is kept under: `questionId`, or one of its own for a choice that shares
+    /// its question with another tab's (correction 25).
+    let key: String
     let label: String
     /// The label is drawn above the question, with " *" when it's required.
     let showLabel: Bool
@@ -392,6 +404,13 @@ enum OptionValue: Sendable, Hashable, Codable {
         case .int(let value): return .int(value)
         }
     }
+
+    var text: String {
+        switch self {
+        case .string(let value): return value
+        case .int(let value): return String(value)
+        }
+    }
 }
 
 struct ChoicePicker: Sendable, Equatable {
@@ -401,18 +420,18 @@ struct ChoicePicker: Sendable, Equatable {
         let value: OptionValue
         let label: String
         /// Choosing it shows a text field, such as for "Other", answered under its own id.
-        let other: Other?
+        let other: OtherOption?
         /// Words at the option's end in the list style, such as "$96 / year" (format 6.19).
         var detail: String?
     }
 
-    struct Other: Sendable, Equatable {
+    struct OtherOption: Sendable, Equatable {
         let questionId: String
         let placeholder: String?
         let maxLength: Int
     }
 
-    let asked: Asked
+    let info: QuestionInfo
     let options: [Option]
     let style: Style
     let placeholder: String?
@@ -430,7 +449,7 @@ struct ChoicePicker: Sendable, Equatable {
 struct TextField: Sendable, Equatable {
     enum InputType: String, Sendable { case text, email, phone, number }
 
-    let asked: Asked
+    let info: QuestionInfo
     let inputType: InputType
     let placeholder: String?
     let lines: Int
@@ -453,7 +472,7 @@ struct TextField: Sendable, Equatable {
 }
 
 struct Checkbox: Sendable, Equatable {
-    let asked: Asked
+    let info: QuestionInfo
     /// The label drawn with links, such as to a privacy policy.
     let spans: [Span]?
 }
@@ -509,21 +528,40 @@ enum Question: Sendable, Equatable {
     case text(TextField)
     case checkbox(Checkbox)
 
-    var asked: Asked {
+    var info: QuestionInfo {
         switch self {
-        case .choice(let picker): return picker.asked
-        case .text(let field): return field.asked
-        case .checkbox(let box): return box.asked
+        case .choice(let picker): return picker.info
+        case .text(let field): return field.info
+        case .checkbox(let box): return box.info
         }
     }
 
-    var questionId: String { asked.questionId }
+    var questionId: String { info.questionId }
+    var key: String { info.key }
 }
 
 // MARK: - Actions and conditions
 
+/// An answer added to a link as the query parameter `name` (correction 25).
+struct AnswerParameter: Sendable, Equatable {
+    let name: String
+    let questionId: String
+
+    /// 1 to 5 of them as received; nil when any isn't valid.
+    static func list(_ value: JSONValue) -> [AnswerParameter]? {
+        guard case .array(let items) = value, (1...5).contains(items.count) else { return nil }
+        let read = items.compactMap { item -> AnswerParameter? in
+            guard let name = item["name"]?.stringValue, (1...100).contains(name.utf8.count),
+                  name.utf8.allSatisfy({ $0 == UInt8(ascii: ".") || isFormatIdByte($0) }),
+                  let questionId = formatId(item["questionId"]) else { return nil }
+            return AnswerParameter(name: name, questionId: questionId)
+        }
+        return read.count == items.count ? read : nil
+    }
+}
+
 enum Action: Sendable, Equatable {
-    case openUrl(String)
+    case openUrl(String, answers: [AnswerParameter] = [])
     case goToStep(stepId: String, branches: [Branch])
     case submit
     case track(name: String, properties: [String: JSONValue])
@@ -538,7 +576,8 @@ enum Action: Sendable, Equatable {
     case snooze(Double)
     case showMessage
     case complete
-    case performAction(action: String, value: String?)
+    /// `valueQuestionId`: the question whose answer goes in place of `value` (correction 25).
+    case performAction(action: String, value: String?, valueQuestionId: String? = nil)
 
     struct Branch: Sendable, Equatable {
         let when: Condition
@@ -692,7 +731,7 @@ extension InAppMessage {
 
     /// Checks `raw` as received (format 14.2): within the limits, its format and display
     /// drawable here, every required property present, fallbacks resolved (13.3).
-    static func check(_ raw: JSONValue, allowed: InAppAllowed) -> InAppChecked {
+    static func check(_ raw: JSONValue, allowed: InAppAllowed) -> InAppCheckResult {
         // As Kirora counts them: without the backslash JSONEncoder puts before each slash.
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
@@ -700,8 +739,8 @@ extension InAppMessage {
         var parser = MessageParser(allowed: allowed)
         do {
             return .drawable(try parser.message(raw))
-        } catch let rejected as Rejected {
-            return rejected.feature.map(InAppChecked.unsupported) ?? .invalid
+        } catch let rejected as RejectedMessage {
+            return rejected.feature.map(InAppCheckResult.unsupported) ?? .invalid
         } catch {
             return .invalid
         }
@@ -709,12 +748,12 @@ extension InAppMessage {
 }
 
 /// Why a message can't be drawn: invalid, or (with `feature`) unsupported.
-private struct Rejected: Error {
+private struct RejectedMessage: Error {
     var feature: String?
 }
 
 /// Something this SDK doesn't know: the component that holds it falls back.
-private struct Unknown: Error {
+private struct UnknownFeature: Error {
     let feature: String
 }
 
@@ -727,7 +766,27 @@ private struct MessageParser {
     var tabsCount = 0
     /// Steps that actions go to: each must be one of the message's.
     var stepTargets: [String] = []
-    var questionIds = Set<String>()
+    /// Each question's uses: more than one only for choices in different tabs of one block.
+    var questionUses: [String: [QuestionUse]] = [:]
+    /// The questions whose answer a link or app action passes on.
+    var passedAnswers: [String] = []
+    /// The tabs and panels around the component being read, outermost first.
+    var panels: [Panel] = []
+
+    struct Panel: Equatable {
+        let tabs: Int
+        let index: Int
+    }
+
+    struct QuestionUse {
+        let panels: [Panel]
+        let choice: Choice?
+
+        struct Choice {
+            let values: [OptionValue]
+            let multiple: Bool
+        }
+    }
 
     static let maxSteps = 10
     static let maxComponents = 100
@@ -744,12 +803,12 @@ private struct MessageParser {
         let format = try string(json["format"])
         let parts = format.split(separator: ".", omittingEmptySubsequences: false)
         guard parts.count == 2, parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isASCIIDigit) }) else { throw invalid }
-        guard isOurMajor(format) else { throw Rejected(feature: "format") }
+        guard isOurMajor(format) else { throw RejectedMessage(feature: "format") }
         guard let expiresAt = parseServerTime(try string(json["expiresAt"])) else { throw invalid }
 
         let display = try object(json["display"])
         let modeName = try string(display["mode"])
-        guard let mode = InAppMessage.Mode(rawValue: modeName) else { throw Rejected(feature: modeName) }
+        guard let mode = InAppMessage.Mode(rawValue: modeName) else { throw RejectedMessage(feature: modeName) }
         let delay = try display["delay"].map { try duration($0, 0...3600) }
         let scrollPercent = try optionalInteger(display["scrollPercent"], 1...100)
         let exitIntent = display["exitIntent"] == .bool(true)
@@ -758,8 +817,8 @@ private struct MessageParser {
         let timings = [delay != nil, scrollPercent != nil, exitIntent].filter { $0 }.count
         if timings > 1 || (trigger != nil && (scrollPercent != nil || exitIntent)) { throw invalid }
         // Web pages only (format 13.4).
-        if scrollPercent != nil { throw Rejected(feature: "scrollPercent") }
-        if exitIntent { throw Rejected(feature: "exitIntent") }
+        if scrollPercent != nil { throw RejectedMessage(feature: "scrollPercent") }
+        if exitIntent { throw RejectedMessage(feature: "exitIntent") }
 
         let position: String
         switch mode {
@@ -768,9 +827,9 @@ private struct MessageParser {
             position = try string(value)
             // A corner banner is the web's (format 5.2, 13.4).
             if ["topStart", "topEnd", "bottomStart", "bottomEnd"].contains(position) {
-                throw Rejected(feature: "cornerBanner")
+                throw RejectedMessage(feature: "cornerBanner")
             }
-            guard position == "top" || position == "bottom" else { throw Rejected(feature: "banner position") }
+            guard position == "top" || position == "bottom" else { throw RejectedMessage(feature: "banner position") }
         case .tooltip:
             position = try choice(display["position"], ["auto", "top", "bottom", "start", "end"], "auto")
         default:
@@ -809,8 +868,12 @@ private struct MessageParser {
             let step = try object(raw)
             let root = try resolve(step["root"], depth: 1)
             let questions = root.questions
+            // Only a modal or a banner closes by itself, and never on a question (correction 25).
+            let closesAfter = mode == .modal || mode == .banner ? try step["autoDismiss"].map { try duration($0, 3...600) } : nil
+            if closesAfter != nil, !questions.isEmpty { throw invalid }
             // An answer on choosing stands for the step's submit: never beside another question.
-            if questions.count > 1, questions.contains(where: { if case .choice(let picker) = $0 { return picker.submitOnChoose } else { return false } }) {
+            // One asked in several tabs is one question.
+            if Set(questions.map(\.questionId)).count > 1, questions.contains(where: { if case .choice(let picker) = $0 { return picker.submitOnChoose } else { return false } }) {
                 throw invalid
             }
             let next = try step["next"].map { try id($0) }
@@ -833,10 +896,15 @@ private struct MessageParser {
                 _ = try array(json["include"], 1...20)
                 screens = try rules(json["include"])
             }
-            steps.append(InAppMessage.Step(id: try id(step["id"]), root: root, next: next, target: target, screens: screens))
+            steps.append(InAppMessage.Step(id: try id(step["id"]), root: root, next: next, target: target, screens: screens, autoDismiss: closesAfter))
         }
         let stepIds = steps.map(\.id)
         guard Set(stepIds).count == stepIds.count, stepTargets.allSatisfy(stepIds.contains) else { throw invalid }
+        // Only a choice of one is passed on: never what a contact types (correction 25). A
+        // question the message doesn't have adds nothing.
+        guard passedAnswers.allSatisfy({ id in
+            questionUses[id]?.allSatisfy { $0.choice?.multiple == false } ?? true
+        }) else { throw invalid }
 
         let animation = try json["animation"].map(object) ?? [:]
         let motions = ["none", "fade", "slide", "scale"]
@@ -902,7 +970,7 @@ private struct MessageParser {
             let rule = try object(item)
             guard ["ios", "any"].contains(try string(rule["platform"])) else { return nil }
             guard let match = try known(rule["match"], ["wildcard", "regex"], "wildcard") else {
-                throw Rejected(feature: "page rule match")
+                throw RejectedMessage(feature: "page rule match")
             }
             guard let read = ScreenRule(
                 value: try string(rule["value"], 1...500),
@@ -920,7 +988,7 @@ private struct MessageParser {
             rules: try rules.map { item in
                 let rule = try object(item)
                 let op = try string(rule["operator"])
-                guard let parsed = Trigger.Rule.Operator(rawValue: op) else { throw Rejected(feature: op) }
+                guard let parsed = Trigger.Rule.Operator(rawValue: op) else { throw RejectedMessage(feature: op) }
                 guard let value = rule["value"], value.isScalar else { throw invalid }
                 if parsed != .equals, value.doubleValue == nil { throw invalid }
                 return Trigger.Rule(property: try string(rule["property"], 1...100), operator: parsed, value: value)
@@ -947,8 +1015,8 @@ private struct MessageParser {
         let json = try object(value)
         do {
             return try component(json, depth: depth)
-        } catch let unknown as Unknown {
-            guard let fallback = json["fallback"] else { throw Rejected(feature: unknown.feature) }
+        } catch let unknown as UnknownFeature {
+            guard let fallback = json["fallback"] else { throw RejectedMessage(feature: unknown.feature) }
             return try resolve(fallback, depth: depth)
         }
     }
@@ -1002,6 +1070,7 @@ private struct MessageParser {
             if scrollable, type == "column" { throw invalid }
             var built = container
             built.scrollable = scrollable
+            built.asksToFill = json["width"] == .string("fill")
             kind = type == "row" ? .row(built) : .column(built)
         case "stack":
             kind = .stack(Stack(
@@ -1082,7 +1151,9 @@ private struct MessageParser {
         case "tabs":
             let index = tabsCount
             tabsCount += 1
-            kind = .tabs(Tabs(index: index, tabs: try array(json["tabs"], 2...4).map { item in
+            kind = .tabs(Tabs(index: index, tabs: try array(json["tabs"], 2...4).enumerated().map { panel, item in
+                panels.append(Panel(tabs: index, index: panel))
+                defer { panels.removeLast() }
                 let tab = try object(item)
                 return Tabs.Tab(
                     label: try string(tab["label"], 1...40),
@@ -1092,7 +1163,7 @@ private struct MessageParser {
         case "countdown":
             guard let endsAt = parseServerTime(try string(json["endsAt"], 1...40)) else { throw invalid }
             guard let atZero = try known(json["atZero"], ["hide", "dismiss"], "hide") else {
-                throw Unknown(feature: "countdown atZero")
+                throw UnknownFeature(feature: "countdown atZero")
             }
             let labels = try object(json["labels"])
             var named: [Countdown.Unit: String] = [:]
@@ -1148,11 +1219,11 @@ private struct MessageParser {
             if spans?.contains(where: { $0.actions?.contains(where: { if case .openUrl = $0 { return false } else { return true } }) ?? false }) == true {
                 throw invalid
             }
-            kind = .checkbox(Checkbox(asked: try asked(json, maxFontSize: 32), spans: spans))
+            kind = .checkbox(Checkbox(info: try questionInfo(json, maxFontSize: 32), spans: spans))
         case "html":
             // Only where the app allows custom HTML; elsewhere the message isn't shown at
             // all, fallback or not.
-            guard allowed.html else { throw Rejected(feature: "html") }
+            guard allowed.html else { throw RejectedMessage(feature: "html") }
             guard componentId != nil else { throw invalid }
             kind = .html(HTMLComponent(
                 html: try string(json["html"], 1...60_000),
@@ -1160,16 +1231,32 @@ private struct MessageParser {
                 height: try optionalInteger(json["height"], 1...2000)
             ))
         default:
-            throw Unknown(feature: type)
+            throw UnknownFeature(feature: type)
         }
         return Component(id: componentId, kind: kind)
     }
 
-    private mutating func asked(_ json: [String: JSONValue], maxFontSize: Int) throws -> Asked {
+    /// Notes a use of `questionId`, and gives the key its entry is kept under. An id is used
+    /// once, except by choices in different tabs of one block, each with values of its own:
+    /// one question, answered by the tab showing (correction 25).
+    private mutating func use(_ questionId: String, choice: QuestionUse.Choice? = nil) throws -> String {
+        let uses = questionUses[questionId] ?? []
+        for use in uses {
+            // Where the two part ways: in two panels of the same tabs.
+            guard let choice, let other = use.choice,
+                  let (mine, theirs) = zip(panels, use.panels).first(where: { $0 != $1 }), mine.tabs == theirs.tabs,
+                  !choice.values.contains(where: other.values.contains) else { throw invalid }
+        }
+        questionUses[questionId] = uses + [QuestionUse(panels: panels, choice: choice)]
+        // No question's id has a "#".
+        return uses.isEmpty ? questionId : "\(questionId)#\(uses.count)"
+    }
+
+    private mutating func questionInfo(_ json: [String: JSONValue], maxFontSize: Int, choice: QuestionUse.Choice? = nil) throws -> QuestionInfo {
         let questionId = try id(json["questionId"])
-        guard questionIds.insert(questionId).inserted else { throw invalid }
-        return Asked(
+        return QuestionInfo(
             questionId: questionId,
+            key: try use(questionId, choice: choice),
             label: try string(json["label"], 1...300),
             showLabel: json["showLabel"] == .bool(true),
             required: json["required"] == .bool(true),
@@ -1188,13 +1275,15 @@ private struct MessageParser {
             let value: OptionValue
             switch option["value"] {
             case .string?: value = .string(try string(option["value"], 1...100))
-            case let number? where number.intValue != nil: value = .int(Int64(number.intValue!))
-            default: throw invalid
+            case let number?:
+                guard let whole = number.intValue else { throw invalid }
+                value = .int(Int64(whole))
+            case nil: throw invalid
             }
-            var other: ChoicePicker.Other?
+            var other: ChoicePicker.OtherOption?
             if let text = option["text"] {
                 let json = try object(text)
-                other = ChoicePicker.Other(
+                other = ChoicePicker.OtherOption(
                     questionId: try id(json["questionId"]),
                     placeholder: try optionalString(json["placeholder"], 0...100),
                     maxLength: try optionalInteger(json["maxLength"], 1...1000) ?? 1000
@@ -1208,7 +1297,7 @@ private struct MessageParser {
         // At most one "Other", never among faces, stars or numbers, its id unused.
         let others = options.compactMap(\.other?.questionId)
         if others.count > 1 || (!others.isEmpty && ordered) { throw invalid }
-        for other in others where !questionIds.insert(other).inserted { throw invalid }
+        for other in others { _ = try use(other) }
         let values = options.map(\.value)
         let multiple = json["multiple"] == .bool(true)
         let minSelections = try optionalInteger(json["minSelections"], 1...20)
@@ -1229,7 +1318,7 @@ private struct MessageParser {
             throw invalid
         }
         return ChoicePicker(
-            asked: try asked(json, maxFontSize: 32),
+            info: try questionInfo(json, maxFontSize: 32, choice: QuestionUse.Choice(values: values, multiple: multiple)),
             options: options,
             style: style,
             placeholder: try optionalString(json["placeholder"], 0...100),
@@ -1282,7 +1371,7 @@ private struct MessageParser {
             throw invalid
         }
         return TextField(
-            asked: try asked(json, maxFontSize: 32),
+            info: try questionInfo(json, maxFontSize: 32),
             inputType: inputType,
             placeholder: try optionalString(json["placeholder"], 0...100),
             lines: lines,
@@ -1343,7 +1432,11 @@ private struct MessageParser {
             let type = try string(action["type"])
             switch type {
             case "openUrl":
-                return .openUrl(try string(action["url"], 1...2048))
+                let url = try string(action["url"], 1...2048)
+                guard let raw = action["answerParameters"] else { return .openUrl(url) }
+                guard let answers = AnswerParameter.list(raw) else { throw invalid }
+                passedAnswers += answers.map(\.questionId)
+                return .openUrl(url, answers: answers)
             case "dismiss": return .dismiss
             case "back": return .back
             case "submit": return .submit
@@ -1366,7 +1459,7 @@ private struct MessageParser {
                 return .goToStep(stepId: stepId, branches: branches)
             case "requestPushPermission":
                 // Without push set up, an action this SDK doesn't recognise (format 9.7).
-                guard allowed.push else { throw Unknown(feature: type) }
+                guard allowed.push else { throw UnknownFeature(feature: type) }
                 return .requestPushPermission(marketingConsent: action["marketingConsent"] == .bool(true))
             case "setAttribute":
                 guard action["value"]?.isScalar == true else { throw invalid }
@@ -1382,12 +1475,15 @@ private struct MessageParser {
                 if let mode = action["mode"] { _ = try string(mode) }
                 return .showMessage
             case "performAction":
+                let valueQuestionId = try action["valueQuestionId"].map { try id($0) }
+                if let valueQuestionId { passedAnswers.append(valueQuestionId) }
                 return .performAction(
                     action: try string(action["action"], 1...100),
-                    value: try optionalString(action["value"], 0...1000)
+                    value: try optionalString(action["value"], 0...1000),
+                    valueQuestionId: valueQuestionId
                 )
             default:
-                throw Unknown(feature: type)
+                throw UnknownFeature(feature: type)
             }
         }
     }
@@ -1403,13 +1499,13 @@ private struct MessageParser {
         // A group from a later minor version: one other word, holding conditions.
         if json.count == 1, let group = json.first, group.key != "operator" {
             switch group.value {
-            case .array, .object: throw Unknown(feature: group.key)
+            case .array, .object: throw UnknownFeature(feature: group.key)
             default: break
             }
         }
         let name = try string(json["operator"])
         // An operator from a later minor version (format 13.3).
-        guard let op = Condition.Operator(rawValue: name) else { throw Unknown(feature: name) }
+        guard let op = Condition.Operator(rawValue: name) else { throw UnknownFeature(feature: name) }
         let compared = json["value"]
         if op == .exists ? compared != nil : !(compared?.isScalar ?? false) { throw invalid }
         return .single(questionId: try id(json["questionId"]), operator: op, value: compared)
@@ -1499,7 +1595,7 @@ private struct MessageParser {
 
     // MARK: Primitives
 
-    private var invalid: Rejected { Rejected() }
+    private var invalid: RejectedMessage { RejectedMessage() }
 
     private func object(_ value: JSONValue?) throws -> [String: JSONValue] {
         guard case .object(let object)? = value else { throw invalid }
@@ -1636,9 +1732,15 @@ extension InAppMessage {
     func stepCount(_ stepId: String) -> (shown: String, spoken: String)? {
         guard steps.count > 1, progress != .none else { return nil }
         let index = (steps.firstIndex { $0.id == stepId } ?? 0) + 1
-        // English, or only numbers, as the SDK has no words of the message's own.
-        let words = language.lowercased().hasPrefix("en") ? "Step \(index) of \(steps.count)" : "\(index) / \(steps.count)"
+        let words = (isEnglish ? "Step " : "") + place(index, of: steps.count)
         guard progress == .dots else { return (words, words) }
         return ((1...steps.count).map { $0 == index ? "\u{25CF}" : "\u{25CB}" }.joined(separator: " "), words)
     }
+
+    /// "2 of 3" in English, or only numbers, as the SDK has no words of the message's own.
+    func place(_ index: Int, of count: Int) -> String {
+        isEnglish ? "\(index) of \(count)" : "\(index) / \(count)"
+    }
+
+    private var isEnglish: Bool { language.lowercased().hasPrefix("en") }
 }

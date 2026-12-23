@@ -63,7 +63,7 @@ extension Question {
     /// entry that isn't valid, or a required one with nothing entered (format 10.2). Without
     /// the message's own words, English ones (format 6.1), as on the web.
     func problem(_ outcome: Outcome) -> String? {
-        let asked = self.asked
+        let info = self.info
         if outcome == .invalid {
             switch self {
             case .checkbox:
@@ -88,10 +88,24 @@ extension Question {
         case (.checkbox, .answer(.bool(false))): missing = true
         default: missing = false
         }
-        guard asked.required, missing else { return nil }
-        if case .checkbox = self { return asked.requiredMessage ?? "Tick this box to continue" }
-        return asked.requiredMessage ?? "Answer this question"
+        guard info.required, missing else { return nil }
+        if case .checkbox = self { return info.requiredMessage ?? "Tick this box to continue" }
+        return info.requiredMessage ?? "Answer this question"
     }
+}
+
+/// The characters `encodeURIComponent` leaves as they are, so every SDK opens the same link.
+private let unencoded = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'()")
+
+/// `url` with `parameters` added after its own query and before its fragment, encoded as
+/// UTF-8 (correction 25). The host and path never change.
+func link(_ url: String, adding parameters: [(name: String, value: String)]) -> String {
+    guard !parameters.isEmpty else { return url }
+    let end = url.firstIndex(of: "#") ?? url.endIndex
+    let link = url[..<end]
+    let added = parameters.map { "\($0.name)=\($0.value.addingPercentEncoding(withAllowedCharacters: unencoded) ?? "")" }
+    let joint = !link.contains("?") ? "?" : link.hasSuffix("?") || link.hasSuffix("&") ? "" : "&"
+    return link + joint + added.joined(separator: "&") + url[end...]
 }
 
 /// Up to 254 characters, no white space, one @, and a domain of two or more parts.
@@ -122,17 +136,17 @@ func phoneNumber(_ typed: String, country: TextField.Country?) -> String {
     let digits = plainDigits(typed).filter { !".()-".contains($0) && !$0.isWhitespace }
     guard let country, !digits.hasPrefix("+"), !digits.isEmpty else { return digits }
     if digits.hasPrefix("00") { return "+\(digits.dropFirst(2))" }
-    return "+\(country.code)\(withoutHomePrefix(digits, in: country.letters))"
+    return "+\(country.code)\(withoutHomePrefix(digits, in: country))"
 }
 
 /// `digits` without what is dialled only inside `country`, by the rule every SDK shares
 /// ("Reading a typed phone number" in the interface).
-private func withoutHomePrefix(_ digits: String, in country: String) -> String {
+private func withoutHomePrefix(_ digits: String, in country: TextField.Country) -> String {
     func without(_ prefix: String, whenLong count: Int? = nil) -> String {
         guard digits.hasPrefix(prefix), count == nil || digits.count == count else { return digits }
         return String(digits.dropFirst(prefix.count))
     }
-    switch country {
+    switch country.letters {
     // A first 0 is part of the number.
     case "IT", "SM", "VA", "BJ", "CG", "CI", "GA": return digits
     case "HU": return without("06")
@@ -148,6 +162,8 @@ private func withoutHomePrefix(_ digits: String, in country: String) -> String {
         let area = national.hasPrefix("11") ? 2 : afterArea.hasPrefix("15") ? 3 : 4
         let rest = national.dropFirst(area)
         return rest.hasPrefix("15") ? "9\(national.prefix(area))\(rest.dropFirst(2))" : national
+    // The US, Canada and every other country whose code is 1.
+    case _ where country.code == "1" && digits.count == 11 && digits.hasPrefix("1"): return without("1")
     default: return without("0")
     }
 }

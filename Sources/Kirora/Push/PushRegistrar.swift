@@ -314,7 +314,7 @@ final class PushRegistrar: @unchecked Sendable {
         case .notDetermined: return .unanswered
         case .authorized: break
         }
-        await turns.done()
+        await turns.latest?.value
         return currentRegistration != nil ? .enabled : .disabled
     }
 

@@ -18,6 +18,7 @@ final class InAppMessageFrame {
     /// The step count, which the step's root takes first.
     let progress = UILabel()
     private let close = InAppButton(type: .custom)
+    private let closeDisc = UIView()
     private let fade = InAppFadeView()
     /// A box over the app keeps its last buttons in view below the rest, under a rule that
     /// shows while the rest scrolls.
@@ -76,15 +77,18 @@ final class InAppMessageFrame {
         card.addSubview(clip)
         pinEdges(clip, to: card)
 
-        // A banner or an inline card has its close beside the words; the rest above them.
+        // A banner or an inline card has its close beside the words, a tooltip above them, and
+        // the rest over the top corner, with no row of its own.
         let beside = mode == .banner || mode == .inline
+        let over = mode.interrupts
         let column = UIStackView()
         column.axis = beside ? .horizontal : .vertical
         column.alignment = beside ? .top : .fill
         clip.addSubview(column)
         // Inside the safe area on every side: in landscape, the sides keep clear of the
         // sensor housing too.
-        pinEdges(column, to: mode == .fullscreen ? clip.safeAreaLayoutGuide as any LayoutEdges : clip)
+        let edges: any LayoutEdges = mode == .fullscreen ? clip.safeAreaLayoutGuide : clip
+        pinEdges(column, to: edges)
 
         var closeHolder: UIView?
         if display.closable {
@@ -95,14 +99,16 @@ final class InAppMessageFrame {
             close.onTap = { [weak self] in self?.onClose() }
             close.widthAnchor.constraint(equalToConstant: 44).isActive = true
             close.heightAnchor.constraint(equalToConstant: 44).isActive = true
-            let bar = UIStackView(arrangedSubviews: beside ? [close] : [UIView(), close])
-            bar.axis = .horizontal
-            bar.isLayoutMarginsRelativeArrangement = true
-            bar.insetsLayoutMarginsFromSafeArea = false
-            // 4 from the card's edge, 8 on a full screen.
-            let inset: CGFloat = mode == .fullscreen ? 8 : 4
-            bar.layoutMargins = beside ? UIEdgeInsets(top: 4, left: 4, bottom: 4, right: 4) : UIEdgeInsets(top: inset, left: inset, bottom: 0, right: inset)
-            if beside { closeHolder = bar } else { column.addArrangedSubview(bar) }
+            if over {
+                putCloseOver(clip, column: column, edges: edges)
+            } else {
+                let bar = UIStackView(arrangedSubviews: beside ? [close] : [UIView(), close])
+                bar.axis = .horizontal
+                bar.isLayoutMarginsRelativeArrangement = true
+                bar.insetsLayoutMarginsFromSafeArea = false
+                bar.layoutMargins = UIEdgeInsets(top: 4, left: 4, bottom: beside ? 4 : 0, right: 4)
+                if beside { closeHolder = bar } else { column.addArrangedSubview(bar) }
+            }
         }
 
         scroll.alwaysBounceVertical = false
@@ -164,6 +170,52 @@ final class InAppMessageFrame {
 
         place(in: host)
         card.direct(rightToLeft: message.rightToLeft)
+    }
+
+    /// The close button over the top corner of what scrolls (correction 24), on a
+    /// disc of the card's colour, so it stands out from a picture or words scrolled under it.
+    private func putCloseOver(_ clip: UIView, column: UIView, edges: any LayoutEdges) {
+        closeDisc.isUserInteractionEnabled = false
+        closeDisc.layer.cornerRadius = 16
+        clip.addSubview(closeDisc)
+        clip.addSubview(close)
+        // Read first, as when it had its own row.
+        clip.accessibilityElements = [close, column]
+        for view in [close, closeDisc] { view.translatesAutoresizingMaskIntoConstraints = false }
+        NSLayoutConstraint.activate([
+            close.topAnchor.constraint(equalTo: edges.topAnchor, constant: closeInset),
+            close.trailingAnchor.constraint(equalTo: edges.trailingAnchor, constant: -closeInset),
+            // A message of one short line is still tall enough for it.
+            close.bottomAnchor.constraint(lessThanOrEqualTo: edges.bottomAnchor, constant: -closeInset),
+            closeDisc.centerXAnchor.constraint(equalTo: close.centerXAnchor), closeDisc.centerYAnchor.constraint(equalTo: close.centerYAnchor),
+            closeDisc.widthAnchor.constraint(equalToConstant: 32), closeDisc.heightAnchor.constraint(equalToConstant: 32),
+        ])
+    }
+
+    /// The close button's distance from the card's edges.
+    private var closeInset: CGFloat { mode == .fullscreen ? 8 : 4 }
+
+    /// The step's first words must keep clear of the close button.
+    var closeIsOverContent: Bool { close.superview != nil && mode.interrupts }
+
+    /// Keeps the step clear of all of the close button that can be tapped: what's first ends
+    /// before it or starts below it, unless it's a picture, and what follows starts below it.
+    func keepClear(_ underClose: InAppComponentBuilder.ContentUnderClose) {
+        // From the content's top, which scrolls, not from the button, which doesn't.
+        let below = closeInset + 44
+        if underClose.place == .below {
+            underClose.view.topAnchor.constraint(greaterThanOrEqualTo: content.topAnchor, constant: below).isActive = true
+        } else {
+            if underClose.place != .under {
+                let before = underClose.view.trailingAnchor.constraint(lessThanOrEqualTo: close.leadingAnchor)
+                // Above a long word's or a fixed width's priority (999), but below what can't
+                // be made narrower, such as a row of fixed widths, which runs under it.
+                before.priority = UILayoutPriority(999.5)
+                before.isActive = true
+            }
+            guard underClose.place != .aside else { return }
+            underClose.holder.bottomAnchor.constraint(greaterThanOrEqualTo: content.topAnchor, constant: below - underClose.gap).isActive = true
+        }
     }
 
     /// Where the card sits, by mode (format 5.3): sizes, margins and position.
@@ -234,6 +286,7 @@ final class InAppMessageFrame {
     /// The close button's colour on `fill`, the root's own: 80% of whichever of the text and
     /// the button text stands out more; elsewhere the text at 60%.
     func setCloseColor(over fill: ColorValue?) {
+        closeDisc.backgroundColor = (style.color(fill) ?? style.background).withAlphaComponent(0.85)
         guard let fill, fill != .named("background"), let under = style.color(fill) else {
             close.tintColor = style.text.withAlphaComponent(0.6)
             return

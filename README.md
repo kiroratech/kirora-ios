@@ -133,7 +133,7 @@ Events are sent automatically. To check your setup, call `await kirora.flush()` 
 
 The person signed in to your app is a **contact** in Kirora, matched by the token's `sub` (the contact's `externalId`). Every event the SDK sends belongs to that contact, and Kirora uses it like events your server tracks through the API:
 
-- **Segments** can select contacts by an event, how often and how recently it happened, with property filters, e.g. everyone with an `Order Completed` whose `total` is over 50 in the last 30 days. Push reachability conditions also use the device's language, app version and OS version, sent when it registers for push.
+- **Segments** can select contacts by an event, how often and how recently it happened, with property filters, e.g. everyone with an `Order Completed` whose `total` is over 50 in the last 30 days. Push reachability conditions also use the device's language, app version and OS version, sent when it registers for push. With in-app messages on, the app version is also sent when the SDK connects, so segments can find users on an old version even if they never allowed push.
 - **Journeys** can start when an event happens, filter entry on its properties, and exit on another event. An event that reaches Kirora more than 72 hours after it happened doesn't start a journey, but still counts for segments and goals.
 - **Goals** are measured from your own events (Starter plan and above).
 - **Campaigns** send to a list, a segment or rules; a push campaign names the push app.
@@ -358,8 +358,8 @@ kirora.resumeInApp()
 ```
 
 - **Screens.** A message can be limited to some screens. The SDK matches the name from your latest `trackScreenView(_:)`, so call it on each screen you want to target.
-- **Links.** A message's links open `https` and the schemes in `linkSchemes`; `handleDeepLink` gets each one first. A link with another scheme isn't opened.
-- **App actions.** A button can ask your app to do something, such as open your chat: `handleInAppAction` gets the action's name and value.
+- **Links.** A message's links open `https` and the schemes in `linkSchemes`; `handleDeepLink` gets each one first. A link with another scheme isn't opened. A link can carry the option the user chose, such as `?plan=pro_yearly`. Anyone can change a link, so look up the plan's price yourself.
+- **App actions.** A button can ask your app to do something, such as open your chat: `handleInAppAction` gets the action's name and value. The value can be the option the user chose.
 - **Pausing.** `pauseInApp()` keeps new messages off screen, for example during checkout, until `resumeInApp()`.
 - **On demand.** `try await kirora.showMessage("<campaign id>")` shows a campaign set to show on demand, for a help link. It runs after the calls you made before it, so the message goes to whoever `identify()` signed in. If nobody is signed in or the connection to Kirora isn't open yet, it waits up to 10 seconds for both.
 - **Custom HTML.** Messages with custom HTML show only with `allowCustomHtml: true`, in a web view that can load nothing but HTTPS images and fonts.

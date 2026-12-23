@@ -78,7 +78,7 @@ public struct KiroraInboxMessage: Sendable, Equatable, Identifiable {
 }
 
 /// Which of an inbox message's buttons, for ``Kirora/openInboxMessage(_:button:)``.
-public enum KiroraInboxMessageButton: String, Sendable, Equatable {
+public enum KiroraInboxButtonType: String, Sendable, Equatable {
     case primary
     case secondary
 
@@ -152,7 +152,7 @@ public struct KiroraInboxTheme: Sendable, Equatable {
 }
 
 /// The inbox as ``Kirora/addInboxListener(_:)`` gives it.
-public struct KiroraInboxChange: Sendable, Equatable {
+public struct KiroraInboxState: Sendable, Equatable {
     /// Counts every unread message, including older ones not loaded yet.
     public let unreadCount: Int
     /// Newest first.
@@ -264,7 +264,7 @@ extension Kirora {
     /// Calls `listener` on the main thread at once, and on every change, with the unread
     /// count and the messages: for a button's count, or the app's own list.
     @discardableResult
-    public func addInboxListener(_ listener: @escaping @MainActor @Sendable (KiroraInboxChange) -> Void) -> KiroraListenerRegistration {
+    public func addInboxListener(_ listener: @escaping @MainActor @Sendable (KiroraInboxState) -> Void) -> KiroraListenerRegistration {
         inAppListeners.addInbox(listener)
     }
 
@@ -302,7 +302,7 @@ extension Kirora {
 
     /// Loads the next older messages, for your own list reaching its end: the inbox
     /// listener then hears them. The SDK's panel does this itself when scrolled to the
-    /// bottom. Nothing happens when ``KiroraInboxChange/hasMore`` is false. A second call
+    /// bottom. Nothing happens when ``KiroraInboxState/hasMore`` is false. A second call
     /// while one is under way waits for it.
     ///
     /// - Throws: ``KiroraApiError`` with Kirora's refusal, or ``KiroraError`` when it
@@ -328,13 +328,13 @@ extension Kirora {
     /// Opens the message's link, or one of its buttons', as the SDK's panel does: it's
     /// marked read, the tap reported, and the link goes to ``KiroraOptions/handleDeepLink``
     /// first, then the system. For the app's own list.
-    public func openInboxMessage(_ messageId: String, button: KiroraInboxMessageButton? = nil) {
+    public func openInboxMessage(_ messageId: String, button: KiroraInboxButtonType? = nil) {
         Task { await openInboxLink(messageId, button: button) }
     }
 
     /// The same, for the SDK's list. Answers whether its link opened in the app.
     @discardableResult
-    func openInboxLink(_ messageId: String, button: KiroraInboxMessageButton?) async -> Bool {
+    func openInboxLink(_ messageId: String, button: KiroraInboxButtonType?) async -> Bool {
         guard let inApp else { return false }
         await inApp.run(.flush)
         return await inApp.inApp.openInboxMessage(messageId, button: button?.index)
@@ -345,8 +345,8 @@ extension Kirora {
 final class InAppListeners: Sendable {
     private struct State {
         var inApp: [UUID: AppListener<KiroraInAppEvent>] = [:]
-        var inbox: [UUID: AppListener<KiroraInboxChange>] = [:]
-        var latest = KiroraInboxChange(unreadCount: 0, messages: [])
+        var inbox: [UUID: AppListener<KiroraInboxState>] = [:]
+        var latest = KiroraInboxState(unreadCount: 0, messages: [])
         /// The inbox settings and default theme, for the SDK's panel and button.
         var look: InboxLook?
         /// The app's `inboxTheme`, as checked, over `look`.
@@ -364,7 +364,7 @@ final class InAppListeners: Sendable {
         self.log = log
     }
 
-    var inbox: KiroraInboxChange { state.current.latest }
+    var inbox: KiroraInboxState { state.current.latest }
     var status: InboxStatus { state.current.status }
     /// The workspace's look with the app's theme over it, as the SDK's inbox draws it. Over
     /// the SDK's own until the workspace's arrives; nil with neither.
@@ -411,7 +411,7 @@ final class InAppListeners: Sendable {
         return registration(token, listener)
     }
 
-    func addInbox(_ listener: @escaping @MainActor @Sendable (KiroraInboxChange) -> Void) -> KiroraListenerRegistration {
+    func addInbox(_ listener: @escaping @MainActor @Sendable (KiroraInboxState) -> Void) -> KiroraListenerRegistration {
         let token = UUID()
         let listener = AppListener(listener)
         // At once, with the inbox as it is: under the lock, so before any change after it.
@@ -441,7 +441,7 @@ final class InAppListeners: Sendable {
     /// The inbox changed: kept, and told to the inbox listeners on the main thread.
     func inboxChanged(_ entries: [InboxEntry], unreadCount: Int, hasMore: Bool, look: JSONValue?) {
         let schemes = linkSchemes
-        let change = KiroraInboxChange(unreadCount: unreadCount, messages: entries.map { $0.forApp(linkSchemes: schemes) }, hasMore: hasMore)
+        let change = KiroraInboxState(unreadCount: unreadCount, messages: entries.map { $0.forApp(linkSchemes: schemes) }, hasMore: hasMore)
         let look = InboxLook(look)
         state.withLock { state in
             // A new look (the workspace's icon, colours, title) is told too, so an inbox
@@ -533,7 +533,7 @@ final class ClientInAppActions: InAppActions {
         self.hooks = hooks
     }
 
-    func open(_ link: String) -> LinkOpened {
+    func open(_ link: String) -> LinkResult {
         guard let url = mayOpen(link, linkSchemes: hooks.linkSchemes) else {
             hooks.log.error("Link not opened: add its scheme to linkSchemes to allow it")
             return .refused
@@ -556,10 +556,10 @@ final class ClientInAppActions: InAppActions {
     /// asks for, but only for the user who tapped it: the app may sign someone else in
     /// while the system's prompt is open.
     func requestPushPermission(marketingConsent: Bool) async {
-        let asked = hooks.signedIn()
+        let promptedUser = hooks.signedIn()
         let granted = await hooks.requestPush()
-        guard granted, marketingConsent, let asked, hooks.signedIn()?.subject == asked.subject else { return }
-        await hooks.recordMarketingConsent(asked)
+        guard granted, marketingConsent, let promptedUser, hooks.signedIn()?.subject == promptedUser.subject else { return }
+        await hooks.recordMarketingConsent(promptedUser)
     }
 
     func perform(_ action: KiroraInAppAction) -> Bool {

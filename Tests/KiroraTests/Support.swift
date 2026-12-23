@@ -486,3 +486,12 @@ func connectedEvent(streamId: String = "stream_1", unchanged: Bool = false, unre
         "unreadCount": .int(Int64(unreadCount)),
     ])
 }
+
+/// A `fetchUserToken` that answers for each of `users` in turn, `delay` seconds after it's asked.
+func tokensInTurn(_ users: [String], delay: Double) -> @Sendable () async throws -> String? {
+    let next = Locked(users)
+    return {
+        if delay > 0 { await sleep(seconds: delay) }
+        return userToken(next.withLock { $0.removeFirst() })
+    }
+}

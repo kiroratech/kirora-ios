@@ -110,7 +110,9 @@ final class ClientAPI: Sendable {
 
     /// Sends as `user`, or whoever is signed in now. On a 401 it asks for a fresh token
     /// once and repeats the call, but never as a different user. Returns the answer's
-    /// `data`, or nil for 204; with `whole`, the answer itself, `meta` and all.
+    /// `data`, or nil for 204; with `whole`, the answer itself, `meta` and all. `mayStillSend`
+    /// is asked just before each try, as a fresh token can take a while to come: once it says
+    /// no, nothing more is sent, and this throws `CancellationError`.
     @discardableResult
     func request(
         _ method: String,
@@ -120,7 +122,8 @@ final class ClientAPI: Sendable {
         as requestedUser: SignedInUser? = nil,
         refreshing: Bool = true,
         whole: Bool = false,
-        within limit: Double? = nil
+        within limit: Double? = nil,
+        mayStillSend: @escaping @Sendable () -> Bool = { true }
     ) async throws -> JSONValue? {
         guard let baseURL else { throw KiroraError(urlProblem ?? "apiUrl is not an address") }
         guard let user = requestedUser ?? identity.user else {
@@ -128,6 +131,7 @@ final class ClientAPI: Sendable {
         }
         let request = try makeRequest(baseURL, method, path, query, body)
         return try await asUser(user, refreshing: refreshing) { token in
+            guard mayStillSend() else { throw CancellationError() }
             // `limit` is for Kirora's answer alone, not for a fresh token.
             guard let limit else { return try await self.send(request, authorization: "Bearer \(token)", whole: whole) }
             return try await withTimeout(seconds: limit) {

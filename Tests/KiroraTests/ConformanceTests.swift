@@ -935,11 +935,39 @@ struct ReviewFixTests {
         #expect(Set(bEvents.compactMap { $0["context"]?["sessionId"]?.stringValue }).count == 1)
     }
 
+    /// A refused batch waits for a fresh token as consent is withdrawn, and given again or not.
+    @Test(arguments: [false, true]) func aBatchWaitingForATokenIsNotSentOnceConsentIsWithdrawn(givenAgain: Bool) async throws {
+        let app = TestApp()
+        let old = userToken("u", issuedAt: 1_799_999_100)
+        let fetching = Locked(false), fetched = Locked(false)
+        app.server.answer { $0.path == "/client/v1/events/batch" && $0.token == old ? FakeAnswer(status: 401, body: nil) : nil }
+        let kirora = app.start(fetchUserToken: {
+            fetching.withLock { $0 = true }
+            while !fetched.current { await sleep(seconds: 0.01) }
+            return userToken("u")
+        }, trackSessions: false)
+        try await kirora.identify(old)
+        kirora.track("Before")
+        let flushing = Task { await kirora.flush() }
+        #expect(await eventually { fetching.current })
+        kirora.setTrackingConsent(false)
+        if givenAgain {
+            kirora.setTrackingConsent(true)
+            kirora.track("After")
+        }
+        fetched.withLock { $0 = true }
+        await flushing.value
+        await kirora.flush()
+        // Only the try that was refused, before the withdrawal.
+        #expect(app.server.batches.filter { $0.eventNames.contains("Before") }.map(\.token) == [old])
+        #expect(app.server.sentEventNames.contains("After") == givenAgain)
+    }
+
     @Test func aLateCancelFromAnEarlierRefusalLeavesTheGrantsSendAlone() async throws {
         let server = FakeKirora()
         server.answer { $0.path == "/client/v1/events/batch" ? FakeAnswer(status: 503, body: nil, delay: 0.2) : nil }
         let identity = Identity(fetchUserToken: nil)
-        try await identity.signIn(token: userToken("u")) {}
+        try await identity.startSignIn(token: userToken("u")) {}.value
         let api = ClientAPI(clientKey: "kirora_pk_test", apiUrl: "https://api.test.kirora.io", identity: identity, transport: server)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("kirora-cancel-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }

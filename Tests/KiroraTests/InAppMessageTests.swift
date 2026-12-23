@@ -34,7 +34,7 @@ private func step(_ id: String, _ root: JSONValue, _ fields: [String: JSONValue]
     return .object(json)
 }
 
-private func checked(_ raw: JSONValue, html: Bool = false, push: Bool = false) -> InAppChecked {
+private func checked(_ raw: JSONValue, html: Bool = false, push: Bool = false) -> InAppCheckResult {
     InAppMessage.check(raw, allowed: InAppAllowed(html: html, push: push))
 }
 
@@ -156,7 +156,7 @@ struct InAppMessageCheckTests {
     }
 
     @Test func readsProgressTabsScrollingRowsAndOptionDetails() throws {
-        func progress(_ fields: [String: JSONValue]) -> InAppChecked {
+        func progress(_ fields: [String: JSONValue]) -> InAppCheckResult {
             var json: [String: JSONValue] = ["value": .int(880), "max": .int(1000), "label": .string("Points")]
             json.merge(fields) { $1 }
             return checked(inAppDelivery("m", root: column([component("progress", json)])))
@@ -180,7 +180,7 @@ struct InAppMessageCheckTests {
         #expect(progress(["max": .int(0)]) == .invalid)
         #expect(progress(["height": .int(30)]) == .invalid)
 
-        func tabs(_ count: Int, label: String = "Tab") -> InAppChecked {
+        func tabs(_ count: Int, label: String = "Tab") -> InAppCheckResult {
             let panels = (0..<count).map { _ in JSONValue.object(["label": .string(label), "children": .array([text("Hi")])]) }
             return checked(inAppDelivery("m", root: column([component("tabs", ["tabs": .array(panels)])])))
         }
@@ -201,7 +201,7 @@ struct InAppMessageCheckTests {
         }
         #expect(container.scrollable)
 
-        func detail(_ words: String) -> InAppChecked {
+        func detail(_ words: String) -> InAppCheckResult {
             checked(inAppDelivery("m", root: column([component("choicePicker", [
                 "questionId": .string("plan"), "label": .string("Plan"),
                 "options": .array([
@@ -521,14 +521,19 @@ private final class FakeActions: InAppActions {
     var handlesActions = false
     var pushAsked: [Bool] = []
 
-    func open(_ url: String) -> LinkOpened {
+    func open(_ url: String) -> LinkResult {
         guard mayOpen(url, linkSchemes: ["exampleapp"]) != nil else { return .refused }
         opened.append(url)
         return .elsewhere
     }
 
     func track(_ name: String, _ properties: [String: JSONValue]) { tracked.append(name) }
-    func requestPushPermission(marketingConsent: Bool) async { pushAsked.append(marketingConsent) }
+    /// Seconds the system's push prompt stays open.
+    var pushPromptOpen: Double = 0
+    func requestPushPermission(marketingConsent: Bool) async {
+        pushAsked.append(marketingConsent)
+        if pushPromptOpen > 0 { await sleep(seconds: pushPromptOpen) }
+    }
 
     func perform(_ action: KiroraInAppAction) -> Bool {
         guard handlesActions else { return false }
@@ -546,7 +551,7 @@ private final class FakeDrawing: InAppDrawing {
     var problems: [[String]] = []
 
     func showStep(_ stepId: String, back: Bool) { steps.append(stepId) }
-    func showProblems(_ problems: [(questionId: String, message: String)]) { self.problems.append(problems.map(\.message)) }
+    func showProblems(_ problems: [(key: String, message: String)]) { self.problems.append(problems.map(\.message)) }
 }
 
 @MainActor
@@ -559,14 +564,20 @@ private final class DisplayHarness {
     var display: InAppDisplay!
 
     var kept: [InAppResume] = []
+    var elementPresent = true
 
-    init(_ raw: JSONValue, fits: @escaping (String) -> Bool = { _ in true }, resume: InAppResume? = nil, settle: Double = 0) throws {
+    init(
+        _ raw: JSONValue, fits: @escaping (String) -> Bool = { _ in true }, resume: InAppResume? = nil,
+        displayedBefore: Bool = false, settle: Double = 0
+    ) throws {
         let message = try message(raw)
         var hooks = InAppDisplay.Hooks(
             actions: actions, report: { _ in }, gone: { _ in }, followOn: { _ in }
         )
         hooks.fits = fits
+        hooks.elementPresent = { [unowned self] _ in self.elementPresent }
         hooks.resume = resume
+        hooks.displayedBefore = displayedBefore
         hooks.keep = { [unowned self] in self.kept.append($0) }
         hooks.report = { [unowned self] in self.reports.append($0) }
         hooks.gone = { [unowned self] in self.gone = $0 }
@@ -582,7 +593,7 @@ private final class DisplayHarness {
 struct InAppLinkTests {
     /// The inbox panel closes only for a link that opened in the app.
     @Test func saysWhereALinkOpened() {
-        func open(_ link: String, taken: Bool = false, own: Bool = false) -> LinkOpened {
+        func open(_ link: String, taken: Bool = false, own: Bool = false) -> LinkResult {
             ClientInAppActions(ClientInAppActions.Hooks(
                 linkSchemes: ["exampleapp"], handleDeepLink: { _ in taken }, track: { _, _ in },
                 requestPush: { false }, recordMarketingConsent: { _ in }, signedIn: { nil },
@@ -599,7 +610,7 @@ struct InAppLinkTests {
     @Test func aWrappersHandlerIsAskedBeforeTheSystem() async {
         let asked = Locked<[String]>([])
         let note: @Sendable (String) -> Void = { who in asked.withLock { $0.append(who) } }
-        func open(_ link: String, native: Bool = false, own: Bool = false, takes: Bool?) async -> (LinkOpened, Bool) {
+        func open(_ link: String, native: Bool = false, own: Bool = false, takes: Bool?) async -> (LinkResult, Bool) {
             let wrapper: @Sendable (URL) async -> Bool = { _ in
                 note("wrapper")
                 // No answer: well past the limit.
@@ -616,7 +627,7 @@ struct InAppLinkTests {
             let inApp = await opened.isInApp
             return (opened, inApp)
         }
-        func check(_ result: (LinkOpened, Bool), inApp: Bool, asks: [String], line: Int = #line) {
+        func check(_ result: (LinkResult, Bool), inApp: Bool, asks: [String], line: Int = #line) {
             #expect(result.1 == inApp, "line \(line)")
             #expect(asked.current == asks, "line \(line)")
             asked.withLock { $0 = [] }
@@ -758,11 +769,64 @@ struct InAppDisplayTests {
         display.entered("email", .text("ada@example.com"))
         display.activate("next", [.submit])
         #expect(harness.drawing.steps == ["s2"])
-        #expect(harness.types == [.stepViewed, .displayed, .clicked, .clicked, .completed, .stepViewed])
+        #expect(harness.types == [.displayed, .stepViewed, .clicked, .clicked, .completed, .stepViewed])
         #expect(harness.reports[4].answers == ["email": .string("ada@example.com")])
         // Nothing is asked on the last step: closing it sends no answers again.
         display.close()
         #expect(harness.types.suffix(1) == [.dismissed])
+        #expect(harness.gone == .closed)
+    }
+
+    /// A message further down a page, which nobody scrolled to, counts no step view either.
+    @Test func theFirstStepIsViewedOnlyOnceTheMessageIsDisplayed() async throws {
+        let raw = inAppDelivery("m1", fields: ["steps": .array([step("s1", text("Hello")), step("s2", text("Next"))])])
+        let harness = try DisplayHarness(raw)
+        #expect(harness.types.isEmpty)
+        harness.display.inView(true)
+        #expect(await eventually { @MainActor in harness.types == [.displayed, .stepViewed] })
+        harness.display.activate("next", [.goToStep(stepId: "s2", branches: [])])
+        #expect(harness.reports.filter { $0.type == .stepViewed }.map(\.stepId) == ["s1", "s2"])
+        // One that goes on from where it was, displayed already, views its step as it shows.
+        let place = InAppResume(path: ["s1", "s2"], displayId: "d1", locked: 0, completed: false, entries: [:])
+        let resumed = try DisplayHarness(raw, resume: place)
+        #expect(resumed.reports.map(\.type) == [.stepViewed])
+        #expect(resumed.reports.first?.stepId == "s2")
+        // A banner shown again in the visit counts neither again, but its later steps do.
+        let again = try DisplayHarness(raw, displayedBefore: true)
+        again.display.activate("next", [.goToStep(stepId: "s2", branches: [])])
+        #expect(again.types == [.clicked, .stepViewed])
+        #expect(again.reports.last?.stepId == "s2")
+    }
+
+    /// Kirora closes a survey on this report, not on the click, which may have been refused.
+    @Test func aSubmitThatClosesSaysSoOnlyOnceItGoesThrough() throws {
+        let raw = inAppDelivery("m1", root: column([
+            component("textField", ["questionId": .string("email"), "label": .string("Email"), "inputType": .string("email"), "required": .bool(true)]),
+            button("send", [action("submit"), action("dismiss")]),
+        ]))
+        let harness = try DisplayHarness(raw)
+        harness.display.activate("send", [.submit, .dismiss])
+        #expect(harness.types == [.displayed, .stepViewed, .clicked])
+        #expect(harness.gone == nil)
+        harness.display.entered("email", .text("ada@example.com"))
+        harness.display.activate("send", [.submit, .dismiss])
+        #expect(harness.types.suffix(3) == [.clicked, .completed, .dismissed])
+        let closed = try #require(harness.reports.last)
+        #expect(closed.reason == "completed")
+        // It goes without tracking consent, as the answers do; any other close doesn't.
+        #expect(!closed.type.isTracking(ownEntry: closed.ownEntry))
+        #expect(InAppReport.Kind.dismissed.isTracking(ownEntry: false))
+        #expect(harness.gone == .closed)
+    }
+
+    @Test func aSubmitThatShowsTheNextMessageDoesntViewTheNextStep() throws {
+        let raw = inAppDelivery("m1", fields: ["steps": .array([
+            step("s1", button("send", [action("submit"), .object(["type": .string("showMessage"), "templateId": .string("00000000-0000-4000-8000-000000000000")])])),
+            step("s2", text("Thanks")),
+        ])])
+        let harness = try DisplayHarness(raw)
+        harness.display.activate("send", [.submit, .showMessage])
+        #expect(harness.types == [.displayed, .stepViewed, .clicked, .completed, .dismissed])
         #expect(harness.gone == .closed)
     }
 
@@ -803,6 +867,271 @@ struct InAppDisplayTests {
         #expect(harness.reports.first { $0.type == .completed }?.answers == ["yearly": .string("plus")])
     }
 
+    /// One question asked in two tabs: each keeps its own choice, and the one showing answers
+    /// (correction 25).
+    @Test func aQuestionSharedByTabsIsAnsweredByTheTabShowing() throws {
+        let raw = try fixture("in-app-format/plan-picker.json")
+        let harness = try DisplayHarness(raw)
+        harness.actions.handlesActions = true
+        let display = harness.display!
+        let keys = harness.display.message.steps[0].root.questions.map(\.key)
+        #expect(keys == ["plan", "plan#1"])
+        display.entered(keys[0], .chosen([.string("pro_monthly")]))
+        #expect(display.answers() == ["plan": .string("pro_monthly")])
+        display.showTab(0, 1)
+        #expect(display.answers().isEmpty)
+        let checkout: [Action] = [.submit, .openUrl("https://acme.test/checkout?source=in_app#plans", answers: [AnswerParameter(name: "plan", questionId: "plan")]), .dismiss]
+        display.activate("checkout", checkout)
+        #expect(harness.drawing.problems == [["Answer this question"]])
+        display.entered(keys[1], .chosen([.string("pro_yearly")]))
+        display.showTab(0, 0)
+        #expect(display.answers() == ["plan": .string("pro_monthly")])
+        display.showTab(0, 1)
+        display.activate("checkout", checkout)
+        #expect(harness.actions.opened == ["https://acme.test/checkout?source=in_app&plan=pro_yearly#plans"])
+        #expect(harness.reports.first { $0.type == .completed }?.answers == ["plan": .string("pro_yearly")])
+    }
+
+    @Test func anAppActionIsGivenTheAnswerOrItsOwnValue() throws {
+        let harness = try DisplayHarness(try fixture("in-app-format/plan-picker.json"))
+        harness.actions.handlesActions = true
+        let run: [Action] = [.performAction(action: "open_checkout", value: "basic", valueQuestionId: "plan")]
+        harness.display.activate("pay", run)
+        harness.display.entered("plan", .chosen([.string("plus_monthly")]))
+        harness.display.activate("pay", run)
+        #expect(harness.actions.performed.map(\.value) == ["basic", "plus_monthly"])
+    }
+
+    /// Only the answers on the contact's path are passed on, and a question the message
+    /// doesn't have adds nothing (correction 25).
+    @Test func aLinkCarriesOnlyTheAnswersOnThePath() throws {
+        let stars = component("choicePicker", [
+            "questionId": .string("stars"), "label": .string("Stars"),
+            "options": .array([1, 2].map { .object(["value": .int($0), "label": .string("\($0)")]) }),
+        ])
+        let open = action("openUrl", ["url": .string("https://example.com"), "answerParameters": .array(["stars", "gone"].map {
+            .object(["name": .string($0), "questionId": .string($0)])
+        })])
+        let harness = try DisplayHarness(inAppDelivery("m1", fields: ["steps": .array([
+            step("s1", button("on", [open])), step("s2", stars),
+        ])]))
+        let link = Action.openUrl("https://example.com", answers: ["stars", "gone"].map { AnswerParameter(name: $0, questionId: $0) })
+        harness.display.activate("on", [.goToStep(stepId: "s2", branches: [])])
+        harness.display.entered("stars", .chosen([.int(2)]))
+        harness.display.activate("go", [link])
+        harness.display.activate("back", [.back, link])
+        #expect(harness.actions.opened == ["https://example.com?stars=2", "https://example.com"])
+    }
+
+    @Test func aQuestionInTwoTabsMaySendOnChoosing() throws {
+        func panel(_ value: String) -> JSONValue {
+            .object(["label": .string(value), "children": .array([component("choicePicker", [
+                "questionId": .string("plan"), "label": .string("Plan"), "submitOnChoose": .bool(true),
+                "options": .array(["plus_", "pro_"].map { .object(["value": .string($0 + value), "label": .string($0)]) }),
+            ])])])
+        }
+        _ = try message(inAppDelivery("m1", root: component("tabs", ["tabs": .array([panel("monthly"), panel("yearly")])])))
+    }
+
+    /// Steps "s1", then "s2", which closes by itself after 3 seconds.
+    private func thankYou(_ mode: String = "modal", display: [String: JSONValue] = [:]) throws -> DisplayHarness {
+        let last = step("s2", text("Thank you"), ["autoDismiss": .object(["value": .int(3), "unit": .string("seconds")])])
+        let harness = try DisplayHarness(inAppDelivery("m1", mode: mode, display: display, fields: [
+            "steps": .array([step("s1", text("Hello")), last]),
+        ]))
+        harness.display.inView(true)
+        return harness
+    }
+
+    @Test func aStepsOwnTimeStartsAsItShowsAndBackCancelsIt() throws {
+        let harness = try thankYou()
+        let display = harness.display!
+        #expect(!display.isCountingDown)
+        display.activate("on", [.goToStep(stepId: "s2", branches: [])])
+        #expect(display.isCountingDown)
+        display.hold(true)
+        #expect(!display.isCountingDown)
+        display.hold(false)
+        #expect(display.isCountingDown)
+        #expect(display.systemBack())
+        #expect(!display.isCountingDown)
+    }
+
+    /// Its answers were sent as it was left, so what the contact does to it is ignored.
+    @Test func theStepBeforeTakesNothingWhileTheNextWaitsForItsElement() async throws {
+        let home: JSONValue = .object(["include": .array([.object(["platform": .string("ios"), "value": .string("Home")])])])
+        let harness = try DisplayHarness(inAppDelivery("m1", mode: "tooltip", fields: [
+            "steps": .array([step("s1", text("Hello")), step("s2", text("Next"))].map { step in
+                guard case .object(var json) = step else { return step }
+                json["pageRules"] = home
+                return .object(json)
+            }),
+        ]))
+        let display = harness.display!
+        harness.elementPresent = false
+        display.activate("on", [.goToStep(stepId: "s2", branches: [])])
+        #expect(display.isBetweenSteps)
+        #expect(display.shownStepId == "s1")
+        // Saved as the wait starts: an app closed during it goes on from the next step.
+        #expect(harness.kept.last?.path == ["s1", "s2"])
+        display.entered("name", .text("Ada"))
+        display.showTab(0, 1)
+        display.countdownEnded()
+        display.activate("close", [.dismiss])
+        #expect(!display.entered)
+        #expect(display.tab(0) == 0)
+        #expect(!display.isGone)
+        harness.elementPresent = true
+        #expect(await eventually { @MainActor in harness.drawing.steps == ["s2"] })
+        #expect(display.shownStepId == "s2")
+        display.entered("name", .text("Ada"))
+        #expect(display.entered)
+    }
+
+    /// A tour whose steps each hold a box, answered whether it's ticked or not. Only the last
+    /// has screens of its own.
+    private func tourOfBoxes() throws -> DisplayHarness {
+        func box(_ id: String) -> JSONValue {
+            component("checkbox", ["id": .string(id), "questionId": .string(id), "label": .string("Agree")])
+        }
+        let home: JSONValue = .object(["include": .array([.object(["platform": .string("ios"), "value": .string("Home")])])])
+        return try DisplayHarness(inAppDelivery("m1", mode: "tooltip", fields: [
+            "steps": .array([step("s1", box("a")), step("s2", box("b"), ["pageRules": home])]),
+        ]))
+    }
+
+    /// Whichever step is waited for: one nobody has seen has no answers, and one gone back to
+    /// sent its own as it was left.
+    @Test func closingWhileAStepWaitsForItsElementSendsNoMoreAnswers() throws {
+        for back in [false, true] {
+            let harness = try tourOfBoxes()
+            harness.elementPresent = back
+            harness.display.activate("on", [.goToStep(stepId: "s2", branches: [])])
+            harness.elementPresent = false
+            if back { harness.display.activate("back", [.back]) }
+            #expect(harness.display.isBetweenSteps)
+            harness.display.close()
+            #expect(harness.reports.filter { $0.type == .answered }.map(\.stepId) == (back ? ["s1", "s2"] : ["s1"]))
+            #expect(harness.gone == .closed)
+        }
+    }
+
+    @Test func aTourDoesntCloseByItselfWhileAStepWaits() async throws {
+        let harness = try DisplayHarness(inAppDelivery("m1", mode: "tooltip", display: [
+            "autoDismiss": .object(["value": .int(3), "unit": .string("seconds")]),
+        ], fields: ["steps": .array([step("s1", text("Hello")), step("s2", text("Next"))])]))
+        let display = harness.display!
+        display.inView(true)
+        #expect(display.isCountingDown)
+        harness.elementPresent = false
+        display.activate("on", [.goToStep(stepId: "s2", branches: [])])
+        #expect(!display.isCountingDown)
+        // Nor does letting go of it start the time again.
+        display.hold(false)
+        #expect(!display.isCountingDown)
+        harness.elementPresent = true
+        #expect(await eventually { @MainActor in harness.drawing.steps == ["s2"] })
+        #expect(display.isCountingDown)
+    }
+
+    /// The step it goes to is on another screen, or the app moves to another one while the
+    /// push prompt is open: the actions left still run, then it goes back to waiting.
+    @Test(arguments: [false, true]) func aSnoozeIsntLostToAnotherScreen(movedMeanwhile: Bool) async throws {
+        for snoozes in [true, false] {
+            let away = Locked(!movedMeanwhile)
+            let harness = try DisplayHarness(inAppDelivery("m1", fields: [
+                "steps": .array([step("s1", text("Hello")), step("s2", text("Next"))]),
+            ]), fits: { $0 == "s1" || !away.current })
+            harness.actions.pushPromptOpen = 0.1
+            harness.display.activate("later", [
+                .goToStep(stepId: "s2", branches: []), .requestPushPermission(marketingConsent: false),
+            ] + (snoozes ? [.snooze(3600)] : []))
+            away.withLock { $0 = true }
+            harness.display.screenChanged()
+            #expect(harness.gone == nil)
+            #expect(await eventually { @MainActor in harness.gone != nil })
+            #expect(harness.gone == (snoozes ? .snoozed(3600) : .putBack))
+            #expect(harness.drawing.steps == (movedMeanwhile ? ["s2"] : []))
+        }
+    }
+
+    @Test func aTourSnoozedWhileAStepWaitsComesBackOnThatStep() throws {
+        let harness = try tourOfBoxes()
+        harness.elementPresent = false
+        harness.display.activate("later", [.goToStep(stepId: "s2", branches: []), .snooze(3600)])
+        #expect(harness.gone == .snoozed(3600))
+        #expect(harness.kept.last?.path == ["s1", "s2"])
+    }
+
+    @Test func aPushPromptPausesTheTimeItClosesIn() async throws {
+        let harness = try thankYou(display: ["autoDismiss": .object(["value": .int(3), "unit": .string("seconds")])])
+        let display = harness.display!
+        harness.actions.pushPromptOpen = 0.2
+        #expect(display.isCountingDown)
+        display.activate("ask", [.requestPushPermission(marketingConsent: false), .track(name: "Asked", properties: [:])])
+        #expect(!display.isCountingDown)
+        // Nothing else starts it while the prompt is open.
+        display.hold(false)
+        #expect(!display.isCountingDown)
+        #expect(await eventually { @MainActor in harness.actions.tracked == ["Asked"] && display.isCountingDown })
+    }
+
+    /// An answered survey isn't stuck on an action the app doesn't take; without a submit
+    /// before it, one that fails still stops the list.
+    @Test func afterASubmitAFailedActionIsSkipped() throws {
+        let failing: [Action] = [
+            .performAction(action: "openChat", value: nil), .openUrl("otherapp://x", answers: []),
+        ]
+        for failed in failing {
+            for (end, followOns) in [(Action.dismiss, []), (.showMessage, ["send"])] {
+                let harness = try DisplayHarness(inAppDelivery("m1"))
+                harness.display.activate("send", [.submit, failed, .track(name: "Sent", properties: [:]), end])
+                #expect(harness.actions.tracked == ["Sent"])
+                #expect(harness.types.filter { $0 == .completed }.count == 1)
+                #expect(harness.reports.last?.type == .dismissed)
+                #expect(harness.reports.last?.reason == "completed")
+                #expect(harness.gone == .closed)
+                #expect(harness.followOns == followOns)
+            }
+            let stopped = try DisplayHarness(inAppDelivery("m1"))
+            stopped.display.activate("send", [failed, .submit, .dismiss])
+            #expect(!stopped.types.contains(.completed))
+            #expect(!stopped.display.isGone)
+        }
+    }
+
+    /// The message may close, or the app be closed, before the prompt is answered.
+    @Test func aSubmitCompletesBeforeAPushPromptThatEndsTheMessage() async throws {
+        let prompt = Action.requestPushPermission(marketingConsent: false)
+        for actions in [[.submit, prompt, .dismiss], [.submit, .showMessage, prompt]] as [[Action]] {
+            let harness = try DisplayHarness(inAppDelivery("m1"))
+            harness.actions.pushPromptOpen = 0.1
+            harness.display.activate("send", actions)
+            #expect(harness.types.contains(.completed))
+            #expect(!harness.types.contains(.dismissed))
+            #expect(await eventually { @MainActor in harness.display.isGone })
+            #expect(harness.types.filter { $0 == .completed }.count == 1)
+            #expect(harness.reports.last?.reason == "completed")
+        }
+    }
+
+    @Test func aStepsOwnTimeIsForAModalOrABanner() throws {
+        let harness = try thankYou("fullscreen")
+        let display = harness.display!
+        display.activate("on", [.goToStep(stepId: "s2", branches: [])])
+        #expect(!display.isCountingDown)
+    }
+
+    @Test func closingByItselfOnceAnsweredEndsItAsAnswered() throws {
+        let harness = try thankYou()
+        harness.display.activate("send", [.submit])
+        #expect(harness.types.contains(.completed))
+        harness.display.countdownEnded()
+        #expect(harness.reports.last?.type == .dismissed)
+        #expect(harness.reports.last?.reason == "completed")
+        #expect(harness.reports.last?.ownEntry == true)
+    }
+
     @Test func aChoiceThatSubmitsAtOnceCountsAsDisplayedFirst() throws {
         let raw = inAppDelivery("m1", root: component("choicePicker", [
             "questionId": .string("mood"), "label": .string("Mood"), "submitOnChoose": .bool(true),
@@ -818,6 +1147,8 @@ struct InAppDisplayTests {
         let displayed = try #require(types.firstIndex(of: .displayed))
         let completed = try #require(types.firstIndex(of: .completed))
         #expect(displayed < completed)
+        #expect(harness.reports.last?.type == .dismissed)
+        #expect(harness.reports.last?.reason == "completed")
         #expect(types.filter { $0 == .displayed }.count == 1)
     }
 
@@ -851,6 +1182,26 @@ struct InAppDisplayTests {
         harness.display.video("other", started: true)
         #expect(harness.reports.map(\.type).filter { $0 == .videoStarted }.count == 2)
         #expect(harness.reports.map(\.type).filter { $0 == .videoCompleted }.count == 1)
+    }
+
+    /// Each document measured again whenever its view's height changes, as a web view does.
+    @Test func anHTMLDocumentSizedByItsViewStopsGrowing() {
+        func settled(_ document: (Double) -> Double) -> Double? {
+            var height = HTMLDocumentHeight()
+            var view = height.reported(document(0), viewResized: false) ?? 0
+            for _ in 0..<50 {
+                guard let next = height.reported(document(view), viewResized: true), next != view else { return view }
+                view = next
+            }
+            return nil
+        }
+        // `100vh` and 24 more, `90vh` of at least 200, and one its view doesn't change.
+        #expect(settled { $0 + 24 } == 72)
+        #expect(settled { max($0 * 0.9, 200) } == 200)
+        #expect(settled { _ in 124 } == 124)
+        // The document's own changes are always followed.
+        var height = HTMLDocumentHeight()
+        #expect([300, 40, 140, 5000].map { height.reported($0, viewResized: false) } == [300, 40, 140, 2000])
     }
 
     @Test func aVideoPlaysByItselfOnlyWhileHalfOfItShows() {
@@ -991,6 +1342,12 @@ struct InAppDisplayTests {
         #expect(actions.opened.isEmpty)
         display.htmlAction("h", link, tapped: true)
         #expect(actions.opened == ["https://example.com"])
+        // A question that isn't a choice of one adds nothing.
+        display.htmlAction("h", .object([
+            "type": .string("openUrl"), "url": .string("https://example.com"),
+            "answerParameters": .array([.object(["name": .string("email"), "questionId": .string("email")])]),
+        ]), tapped: true)
+        #expect(actions.opened == ["https://example.com", "https://example.com"])
         // Submit isn't one a document may ask for.
         display.htmlAction("h", .object(["type": .string("submit")]), tapped: true)
         display.htmlAction("h", .object(["type": .string("dismiss")]), tapped: true)
@@ -1058,6 +1415,7 @@ struct InAppDisplayTests {
         #expect(dots.stepCount("s2")?.shown == "\u{25CB} \u{25CF}" && dots.stepCount("s2")?.spoken == "Step 2 of 2")
         let french = try message(inAppDelivery("m1", fields: ["steps": steps, "progress": .string("text"), "language": .string("fr")]))
         #expect(french.stepCount("s1")?.shown == "1 / 2")
+        #expect(dots.place(2, of: 3) == "2 of 3" && french.place(2, of: 3) == "2 / 3")
         #expect(try message(inAppDelivery("m1", fields: ["progress": .string("dots")])).stepCount("s1") == nil)
     }
 
@@ -1168,8 +1526,8 @@ struct InAppTooltipSideTests {
     private let screen = CGRect(x: 0, y: 0, width: 390, height: 800)
     private let size = CGSize(width: 280, height: 120)
 
-    private func side(_ asked: String, _ element: CGRect, rightToLeft: Bool = false) -> TooltipSide {
-        TooltipPlace.side(asked, rightToLeft: rightToLeft, element: element, size: size, screen: screen)
+    private func side(_ preferred: String, _ element: CGRect, rightToLeft: Bool = false) -> TooltipSide {
+        TooltipPlace.side(preferred, rightToLeft: rightToLeft, element: element, size: size, screen: screen)
     }
 
     @Test func usesTheSideItNamesWhereItFits() {
@@ -1208,10 +1566,10 @@ struct InAppTooltipSideTests {
 
     @Test func staysInsideTheScreensMargins() {
         // Beside the left edge: centred on its element would go off screen.
-        let corner = TooltipPlace.beside(CGRect(x: 0, y: 380, width: 40, height: 40), asked: "top", rightToLeft: false, size: size, screen: screen)
+        let corner = TooltipPlace.beside(CGRect(x: 0, y: 380, width: 40, height: 40), preferred: "top", rightToLeft: false, size: size, screen: screen)
         #expect(corner.side == .top && corner.frame == CGRect(x: 12, y: 246, width: 280, height: 120))
         // Never taller than the screen has room for.
-        let tall = TooltipPlace.beside(CGRect(x: 170, y: 380, width: 50, height: 40), asked: "top", rightToLeft: false, size: CGSize(width: 280, height: 2000), screen: screen)
+        let tall = TooltipPlace.beside(CGRect(x: 170, y: 380, width: 50, height: 40), preferred: "top", rightToLeft: false, size: CGSize(width: 280, height: 2000), screen: screen)
         #expect(tall.frame.minY == 12 && tall.frame.maxY == 788)
         #expect(TooltipPlace.width(in: CGRect(x: 0, y: 0, width: 200, height: 400)) == 176)
     }

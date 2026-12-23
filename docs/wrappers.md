@@ -121,6 +121,13 @@ gave none) is a failed fetch, as `fail` is.
 - **Tokens.** The 30-second limit covers the whole round trip. A request unanswered by then
   fails as `UserTokenError`; an answer that comes later, or one for an earlier user's
   request, is discarded. Every request is answered once, so nothing waits for good.
+- **Order.** Forward `identify()` with `kirora.startIdentify(token)` and `logout()` with
+  `kirora.startLogout()`, straight from the bridge call, not inside a `Task`: each takes its
+  place in the order before it returns, as `track()` does, so an event never joins the wrong
+  user. Settle the wrapper's promise or future from the task each returns. A sign-in called
+  after a logout waits for that logout to finish, about 5 seconds at most. Forward
+  `setPushConsent()` the same way, with `kirora.startSetPushConsent(granted)`, so a choice
+  is never recorded for the next user.
 - **Taps.** The SDK reports the tap to Kirora and opens its link before the listener hears
   it (it waits up to 1.5 seconds for the report). Taps before the listener is attached (one
   that launched the app) are held, the latest ten, and delivered in order when it is. A tap

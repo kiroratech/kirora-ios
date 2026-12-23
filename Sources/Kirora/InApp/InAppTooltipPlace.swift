@@ -20,10 +20,10 @@ enum TooltipPlace {
 
     /// Its side and frame beside `element`, `size` as it would like to be: kept inside the
     /// margins of `screen`.
-    static func beside(_ element: CGRect, asked: String, rightToLeft: Bool, size: CGSize, screen: CGRect) -> (side: TooltipSide, frame: CGRect) {
+    static func beside(_ element: CGRect, preferred: String, rightToLeft: Bool, size: CGSize, screen: CGRect) -> (side: TooltipSide, frame: CGRect) {
         let safe = screen.insetBy(dx: margin, dy: margin)
         let size = CGSize(width: size.width, height: min(size.height, max(screen.height - 2 * margin, 0)))
-        let side = self.side(asked, rightToLeft: rightToLeft, element: element, size: size, screen: screen)
+        let side = self.side(preferred, rightToLeft: rightToLeft, element: element, size: size, screen: screen)
         var origin: CGPoint
         switch side {
         case .top: origin = CGPoint(x: element.midX - size.width / 2, y: element.minY - gap - size.height)
@@ -40,14 +40,14 @@ enum TooltipPlace {
     /// when it fits there, otherwise, as for `auto`, the side with the most room, so it
     /// never covers its element. Room is measured from the edge of `screen`; to fit, a side
     /// needs the tooltip, the gap to its element and the margin from that edge, as on the web.
-    static func side(_ asked: String, rightToLeft: Bool, element: CGRect, size: CGSize, screen: CGRect) -> TooltipSide {
+    static func side(_ preferred: String, rightToLeft: Bool, element: CGRect, size: CGSize, screen: CGRect) -> TooltipSide {
         // The first with the most room wins, top first.
         let room: [(side: TooltipSide, free: CGFloat)] = [
             (.top, element.minY - screen.minY), (.bottom, screen.maxY - element.maxY),
             (.left, element.minX - screen.minX), (.right, screen.maxX - element.maxX),
         ]
         let named: TooltipSide?
-        switch asked {
+        switch preferred {
         case "top": named = .top
         case "bottom": named = .bottom
         case "left": named = .left

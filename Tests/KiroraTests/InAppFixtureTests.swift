@@ -14,16 +14,19 @@ private func files(_ folder: String) throws -> [URL] {
         .sorted { $0.lastPathComponent < $1.lastPathComponent }
 }
 
+/// One of the server's fixtures, by its path in `Tests/Fixtures/`.
+func fixture(_ path: String) throws -> JSONValue { try read(fixtures.appendingPathComponent(path)) }
+
 private func read(_ url: URL) throws -> JSONValue {
     try JSONDecoder().decode(JSONValue.self, from: Data(contentsOf: url))
 }
 
-private func checked(_ raw: JSONValue) -> InAppChecked {
+private func checked(_ raw: JSONValue) -> InAppCheckResult {
     InAppMessage.check(raw, allowed: InAppAllowed(html: true, push: true))
 }
 
 /// The outcome in a word or two, for a failure's message.
-private func outcome(_ result: InAppChecked) -> String {
+private func outcome(_ result: InAppCheckResult) -> String {
     switch result {
     case .drawable: return "drawable"
     case .invalid: return "invalid"
@@ -42,6 +45,21 @@ struct InAppFixtureTests {
             let country = try #require(item["country"]?.stringValue), typed = try #require(item["typed"]?.stringValue)
             let code = try #require(item["code"]?.stringValue)
             #expect(phoneNumber(typed, country: .init(letters: country, code: code)) == item["answer"]?.stringValue, "\(country) \(typed)")
+        }
+    }
+
+    /// Every SDK opens the same link for the same answers (correction 25).
+    @Test func addsAnswersToEveryLink() throws {
+        guard case .array(let cases) = try fixture("in-app-answer-links/cases.json"), !cases.isEmpty else { Issue.record("no cases"); return }
+        for item in cases {
+            let url = try #require(item["url"]?.stringValue), parameters = try #require(item["answerParameters"].flatMap(AnswerParameter.list))
+            let opened = link(url, adding: parameters.compactMap { parameter in
+                let answer = item["answers"]?[parameter.questionId]
+                return (answer?.stringValue ?? answer?.intValue.map(String.init)).map { (parameter.name, $0) }
+            })
+            #expect(opened == item["opens"]?.stringValue, "\(item["case"]?.stringValue ?? "")")
+            // What the app is handed is that link too, not encoded twice.
+            #expect(mayOpen(opened, linkSchemes: ["acme"])?.absoluteString == opened)
         }
     }
 
@@ -71,7 +89,7 @@ struct InAppFixtureTests {
             let raw = try read(file)
             let name = file.lastPathComponent
             if raw["display"]?["mode"]?.stringValue == "inbox" {
-                let entry = InboxEntry.read(.object(["delivery": raw]))
+                let entry = try? InboxEntry.read(.object(["delivery": raw]))
                 #expect(entry != nil, "\(name)")
                 #expect(entry?.iconColor == raw["display"]?["iconColor"]?.stringValue)
                 #expect(entry?.iconBackgroundColor == raw["display"]?["iconBackgroundColor"]?.stringValue)
