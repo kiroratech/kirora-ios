@@ -10,6 +10,7 @@ struct InAppTiming: Sendable {
     /// A stream open this long was healthy: the waits before reconnecting start over.
     var stable: Double = 30
     /// The first wait after a failed Confirm, draw or report (format 14.4: at least 5 s).
+    /// Also the shortest after Confirm answers `notYet`.
     var retry: Double = 5
     var maxRetry: Double = 5 * 60
     /// A Confirm still unanswered after this has failed (format 14.3).

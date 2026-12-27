@@ -1002,10 +1002,10 @@ actor InApp {
             guard let revised = revise(delivery, with: answer?["delivery"]) else { return }
             shown = revised
         case "notYet":
-            // Kirora's time, read against Kirora's clock.
-            let retryAt = answer?["retryAt"]?.stringValue.flatMap(parseServerTime)
-            held[messageId]?.notBefore = retryAt.map { $0.addingTimeInterval(-(serverClockOffset ?? 0)) }
-                ?? Date().addingTimeInterval(deps.timing.retry)
+            // Kirora's time, read against Kirora's clock. One too soon, or already past, never
+            // makes the SDK ask over and over.
+            let retryAt = answer?["retryAt"]?.stringValue.flatMap(parseServerTime)?.addingTimeInterval(-(serverClockOffset ?? 0))
+            held[messageId]?.notBefore = max(retryAt ?? .distantPast, Date().addingTimeInterval(deps.timing.retry))
             return
         case "doNotShow":
             close(delivery)

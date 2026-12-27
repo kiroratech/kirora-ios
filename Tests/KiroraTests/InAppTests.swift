@@ -290,6 +290,24 @@ struct InAppStreamTests {
         #expect(await eventually { app.server.requests("POST", "/client/v1/in-app/messages/later/confirm").count >= 2 })
     }
 
+    @Test func aRetryAtAlreadyPastStillWaits() async throws {
+        let app = TestApp()
+        app.inAppPresenter = FakePresenter()
+        app.inAppTiming.retry = 0.5
+        let kirora = try await signedIn(app)
+        defer { withExtendedLifetime(kirora) {} }
+        let stream = try #require(await app.server.stream(0))
+        stream.send("connected", connectedEvent())
+        app.server.answer { $0.path.hasSuffix("/confirm")
+            ? .ok(.object(["decision": .string("notYet"), "retryAt": .string("2027-01-01T00:00:00.000Z"), "serverTime": .string("2027-01-01T00:01:00.000Z")])) : nil }
+        func asked() -> Int { app.server.requests("POST", "/client/v1/in-app/messages/m1/confirm").count }
+        stream.send("delivery", inAppDelivery("m1"))
+        #expect(await eventually { asked() == 1 })
+        await settle(0.2)
+        #expect(asked() == 1)
+        #expect(await eventually { asked() == 2 })
+    }
+
     @Test func aRecallTakesDownTheMessageOnScreenButNotItsInboxMessage() async throws {
         let app = TestApp()
         let presenter = FakePresenter()
