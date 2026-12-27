@@ -52,6 +52,10 @@ public final class Kirora: @unchecked Sendable {
     private let logouts = InTurn()
     /// Push choices, one after another, so the last one made is the one Kirora keeps.
     private let pushConsents = InTurn()
+    /// Makes the inbox changes called, in order. Kirora then hears them in the same order.
+    let inboxChanges = InTurn()
+    /// The latest openInbox(), which may still be waiting for a sign-in.
+    let openingInbox = Locked<Task<Void, Never>?>(nil)
 
     /// Starts the client. Never throws and never blocks the app's launch: a bad option is
     /// logged, and the client then sends nothing.
@@ -271,13 +275,14 @@ public final class Kirora: @unchecked Sendable {
         // way signs in: it waits for the next user. An identify() made during the logout
         // comes after it, and stays.
         let logout = tracker.beginLogout()
+        let inboxChanges = self.inboxChanges.latest
         // One at a time, each after the last, with its own deadline: a logout's wait for a
         // sign-in is its own.
-        let turn = logouts.start { await self.finish(logout, by: Date().addingTimeInterval(self.logoutWait)) }
+        let turn = logouts.start { await self.finish(logout, after: inboxChanges, by: Date().addingTimeInterval(self.logoutWait)) }
         return Task { _ = try? await turn.value }
     }
 
-    private func finish(_ logout: Identity.Logout, by deadline: Date) async {
+    private func finish(_ logout: Identity.Logout, after inboxChanges: Task<Void, Never>?, by deadline: Date) async {
         guard !destroyed else { return }
         let identity = self.identity
         // Otherwise that sign-in's push registration could land after the detachment.
@@ -289,6 +294,9 @@ public final class Kirora: @unchecked Sendable {
         // Dropped once a sign-in under way has had its chance to adopt them. If it signed no
         // one in, they were still tracked as its user's, so never the next one's.
         tracker.releaseHeldEvents(of: logout, forgettingOnlyOnSignedInVisits: signedIn == nil && !logout.isSignInUnderWay)
+        // The inbox changes called before the logout are made while it's still their inbox.
+        if let inboxChanges { _ = await finish(by: deadline) { await inboxChanges.value } }
+        let inboxSends = await inApp?.inApp.inboxSends
         // Their messages leave the screen first, as on the web, so none shows while the
         // logout waits below; their inbox and unsent in-app reports go too. A sign-in during
         // the logout starts them again, after this. With nobody signed in, what the last
@@ -308,8 +316,9 @@ public final class Kirora: @unchecked Sendable {
         let finished = await finish(by: deadline) {
             // Independent: the detachment waits only for registrations, not for events.
             async let sent: Void = delivery.flush()
+            async let inboxSent: Void? = inboxSends?.value
             await push.detach(as: user, deadline: deadline)
-            await sent
+            _ = await (sent, inboxSent)
         }
         // Out of time: a send still under way is cancelled (its events go with the user). The
         // detachment's own request is cancelled at the same deadline, then retried.

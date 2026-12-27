@@ -195,6 +195,8 @@ actor InApp {
     private var inboxStatus = InboxStatus.off {
         didSet { if inboxStatus != oldValue { deps.inboxStatus(inboxStatus) } }
     }
+    /// Sends the inbox changes made here to Kirora, one at a time.
+    private var inboxSending = InTurn()
     /// Inbox messages whose first read was reported (format 15.2).
     private var inboxReported = Set<String>()
     private var streamId: String?
@@ -397,6 +399,8 @@ actor InApp {
         recalled = []
         stateVersion = nil
         inbox = InboxState()
+        // What's still being sent never holds up the next user's changes.
+        inboxSending = InTurn()
         inboxStatus = .off
         inboxReported = []
         visit = Visit(number: deps.visit())
@@ -1310,31 +1314,34 @@ actor InApp {
 
     /// Read or unread on every device; the first read is the message's open (format
     /// 15.2). Changed here at once, and back if Kirora refuses.
-    func markRead(_ messageId: String, read: Bool) async throws {
-        let user = try signedIn()
+    ///
+    /// This and the other changes answer the task that sends it to Kirora.
+    func markRead(_ messageId: String, read: Bool, as subject: String?) throws -> Task<Void, Error> {
+        let user = try signedIn(as: subject)
         let entry = try inboxEntry(messageId)
         if read, !entry.read, !inboxReported.contains(messageId) {
             report(NewInAppReport(messageId: messageId, revision: entry.revision, type: .displayed), dispatchId: entry.dispatchId)
         }
         if read || entry.read { inboxReported.insert(messageId) }
-        try await change(.read(messageId, read), "PUT", "/inbox/\(messageId)/read", body: JSONValue.object(["read": .bool(read)]), as: user)
+        return change(.read(messageId, read), "PUT", "/inbox/\(messageId)/read", body: JSONValue.object(["read": .bool(read)]), as: user)
     }
 
-    func markAllRead() async throws {
-        try await change(.readAll, "POST", "/inbox/read-all", as: signedIn())
+    func markAllRead(as subject: String?) throws -> Task<Void, Error> {
+        try change(.readAll, "POST", "/inbox/read-all", as: signedIn(as: subject))
     }
 
     /// Deletes it on every device, where the workspace allows it; Kirora refuses otherwise,
     /// and it comes back.
-    func deleteInboxMessage(_ messageId: String) async throws {
-        let user = try signedIn()
+    func deleteInboxMessage(_ messageId: String, as subject: String?) throws -> Task<Void, Error> {
+        let user = try signedIn(as: subject)
         // Only this user's: a sheet left open from someone else's inbox can't delete theirs.
         _ = try inboxEntry(messageId)
-        try await change(.delete(messageId), "DELETE", "/inbox/\(messageId)", as: user)
+        return change(.delete(messageId), "DELETE", "/inbox/\(messageId)", as: user)
     }
 
-    private func signedIn() throws -> SignedInUser {
-        guard let user else { throw KiroraError("call identify() with a user token first") }
+    /// The user signed in, if they're still `subject`.
+    private func signedIn(as subject: String?) throws -> SignedInUser {
+        guard let user, user.subject == subject else { throw KiroraError("call identify() with a user token first") }
         return user
     }
 
@@ -1343,14 +1350,25 @@ actor InApp {
         return entry
     }
 
-    /// Makes `edit` here at once, then asks Kirora for it. If Kirora refuses, it's as if it
-    /// was never made, unless the user has signed out meanwhile.
+    /// Ends once the inbox changes made so far have been answered; nil if there were none.
+    var inboxSends: Task<Void, Never>? { inboxSending.latest }
+
+    /// Makes `edit` here at once, then asks Kirora for it, after those made before it: sent
+    /// together, a later one could arrive first.
     private func change(
-        _ edit: InboxState.Edit, _ method: String, _ path: String, body: (any Encodable & Sendable)? = nil, as user: SignedInUser
-    ) async throws {
+        _ edit: InboxState.Edit, _ method: String, _ path: String, body: JSONValue? = nil, as user: SignedInUser
+    ) -> Task<Void, Error> {
         let session = sessionGeneration
         let number = inbox.make(edit)
         tellInbox()
+        return inboxSending.start { try await self.send(edit, number, method, path, body: body, as: user, session: session) }
+    }
+
+    /// Asks Kirora for the change `number`. If Kirora refuses, it's as if it was never made,
+    /// unless the user has signed out meanwhile.
+    private func send(
+        _ edit: InboxState.Edit, _ number: Int, _ method: String, _ path: String, body: JSONValue?, as user: SignedInUser, session: Int
+    ) async throws {
         var answer: JSONValue?
         do {
             answer = try await deps.api.request(method, path, body: body, as: user)
@@ -1371,22 +1389,21 @@ actor InApp {
     }
 
     /// The contact opened a message, or one of its buttons (format 5.6): it's read, the
-    /// click reported, and its link opened under format 9.2.
-    @discardableResult
-    func openInboxMessage(_ messageId: String, button: Int?) async -> Bool {
-        guard let entry = inbox.entries[messageId] else { return false }
+    /// click reported, and its link opened under format 9.2. Answers whether the link opened
+    /// in the app, once it has.
+    func openInboxMessage(_ messageId: String, button: Int?, as subject: String?) throws -> Task<Bool, Never> {
+        let entry = try inboxEntry(messageId)
         let url = button.map { index in index < entry.buttons.count ? entry.buttons[index].url : nil } ?? entry.actionUrl
-        if button != nil, url == nil { return false }
+        if button != nil, url == nil { return Task { false } }
         let log = deps.log
-        Task {
-            do { try await self.markRead(messageId, read: true) } catch { log.debug("Couldn't mark an inbox message read", error) }
-        }
-        guard let url else { return false }
+        let read = try markRead(messageId, read: true, as: subject)
+        Task { do { try await read.value } catch { log.debug("Couldn't mark an inbox message read", error) } }
+        guard let url else { return Task { false } }
         var clicked = NewInAppReport(messageId: messageId, revision: entry.revision, type: .clicked)
         clicked.componentId = button.map { $0 == 0 ? "primary" : "secondary" }
         report(clicked, dispatchId: entry.dispatchId)
         let actions = deps.actions
-        return await actions.open(url).isInApp
+        return Task { await actions.open(url).isInApp }
     }
 
     /// The inbox changed: saved, and told to the app.

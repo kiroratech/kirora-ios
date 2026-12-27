@@ -219,10 +219,13 @@ extension Kirora {
     /// button. Nothing happens when nobody is signed in or in-app messages are off.
     public func openInbox() {
         guard let inApp else { return }
-        Task {
-            // After what was asked before it: just after identify(), its user's inbox.
-            guard await settled(inApp), await inApp.inApp.hasInbox else { return }
-            await inApp.inApp.deps.presenter.openInbox(self)
+        openingInbox.withLock { opening in
+            opening?.cancel()
+            opening = Task {
+                // After what was asked before it: just after identify(), its user's inbox.
+                guard await settled(inApp), await inApp.inApp.hasInbox else { return }
+                await inApp.inApp.deps.presenter.openInbox(self)
+            }
         }
     }
 
@@ -252,8 +255,10 @@ extension Kirora {
         inAppListeners.setTheme(theme)
     }
 
-    /// Closes the SDK's inbox panel, if it's open.
+    /// Closes the SDK's inbox panel, if it's open or an ``openInbox()`` is still waiting for
+    /// a sign-in.
     public func closeInbox() {
+        openingInbox.current?.cancel()
         guard let presenter = inApp?.inApp.deps.presenter else { return }
         Task { await presenter.closeInbox() }
     }
@@ -296,18 +301,18 @@ extension Kirora {
     /// - Throws: ``KiroraError`` when there's no such message, nobody is signed in, or
     ///   Kirora didn't record it.
     public func markInboxMessageRead(_ messageId: String, read: Bool = true) async throws {
-        try await inboxCall { try await $0.markRead(messageId, read: read) }
+        try await beginMarkInboxMessageRead(messageId, read: read).value
     }
 
     /// Every message read, on every device of the user.
     public func markAllInboxMessagesRead() async throws {
-        try await inboxCall { try await $0.markAllRead() }
+        try await beginMarkAllInboxMessagesRead().value
     }
 
     /// Deletes it on every device of the user. Kirora refuses when the workspace doesn't
     /// allow deleting, or the message is transactional (``KiroraInboxMessage/deletable``).
     public func deleteInboxMessage(_ messageId: String) async throws {
-        try await inboxCall { try await $0.deleteInboxMessage(messageId) }
+        try await beginDeleteInboxMessage(messageId).value
     }
 
     /// Loads the next older messages, for your own list reaching its end: the inbox
@@ -326,12 +331,49 @@ extension Kirora {
         }
     }
 
+    // The inbox changes, whose place in the order and user are fixed before these return: for
+    // the methods above, the wrappers, and the SDK's panel (`fromPanel`).
+
+    func beginMarkInboxMessageRead(_ messageId: String, read: Bool, fromPanel: Bool = false) -> Task<Void, Error> {
+        beginInboxChange(fromPanel) { try await $0.markRead(messageId, read: read, as: $1) }
+    }
+
+    func beginMarkAllInboxMessagesRead(fromPanel: Bool = false) -> Task<Void, Error> {
+        beginInboxChange(fromPanel) { try await $0.markAllRead(as: $1) }
+    }
+
+    func beginDeleteInboxMessage(_ messageId: String, fromPanel: Bool = false) -> Task<Void, Error> {
+        beginInboxChange(fromPanel) { try await $0.deleteInboxMessage(messageId, as: $1) }
+    }
+
+    /// Makes a change, and ends as Kirora's answer to it does.
+    private func beginInboxChange(
+        _ fromPanel: Bool, _ make: @escaping @Sendable (InApp, String?) async throws -> Task<Void, Error>
+    ) -> Task<Void, Error> {
+        let making = makeInboxChange(fromPanel: fromPanel, make)
+        return Task { try await making.value.value }
+    }
+
+    /// Runs `make`, given the user's subject, after the changes called before it. It ends once
+    /// the change is made here, so the next needn't wait for Kirora's answer.
+    private func makeInboxChange<Made: Sendable>(
+        fromPanel: Bool, _ make: @escaping @Sendable (InApp, String?) async throws -> Made
+    ) -> Task<Made, Error> {
+        guard let inApp else { return Task { throw inAppOff } }
+        let finding = identity.startFindingInboxUser(within: inApp.inApp.deps.timing.streamWait)
+        return inboxChanges.start {
+            let subject = try await finding.value?.subject
+            await inApp.run(.flush)
+            return try await Identity.$callerHearsFailures.withValue(!fromPanel) { try await make(inApp.inApp, subject) }
+        }
+    }
+
     /// Runs an inbox method the app called, which hears its failure; or, `fromPanel`, one the
     /// SDK's panel did, whose token failures the app hears from `onAuthenticationFailed`.
     func inboxCall<Answer: Sendable>(fromPanel: Bool = false, _ body: @Sendable (InApp) async throws -> Answer) async throws -> Answer {
-        guard let inApp else { throw KiroraError("in-app messages are off") }
+        guard let inApp else { throw inAppOff }
         // After what was asked before it: just after identify(), its user's inbox.
-        guard await settled(inApp) else { throw KiroraError("the sign-in is taking too long; try again") }
+        guard await settled(inApp) else { throw signInTooSlow }
         return try await Identity.$callerHearsFailures.withValue(!fromPanel) { try await body(inApp.inApp) }
     }
 
@@ -339,17 +381,23 @@ extension Kirora {
     /// marked read, the tap reported, and the link goes to ``KiroraOptions/handleDeepLink``
     /// first, then the system. For the app's own list.
     public func openInboxMessage(_ messageId: String, button: KiroraInboxButtonType? = nil) {
-        Task { await openInboxLink(messageId, button: button) }
+        beginOpeningInboxMessage(messageId, button: button)
     }
 
-    /// The same, for the SDK's list. Answers whether its link opened in the app.
+    /// The same, for the SDK's list. It marks the message read in its place among the inbox
+    /// changes. The task answers whether its link opened in the app.
     @discardableResult
-    func openInboxLink(_ messageId: String, button: KiroraInboxButtonType?) async -> Bool {
-        guard let inApp else { return false }
-        await inApp.run(.flush)
-        return await inApp.inApp.openInboxMessage(messageId, button: button?.index)
+    func beginOpeningInboxMessage(_ messageId: String, button: KiroraInboxButtonType?) -> Task<Bool, Never> {
+        let making = makeInboxChange(fromPanel: true) { try await $0.openInboxMessage(messageId, button: button?.index, as: $1) }
+        return Task {
+            guard let opening = try? await making.value else { return false }
+            return await opening.value
+        }
     }
 }
+
+private let inAppOff = KiroraError("in-app messages are off")
+let signInTooSlow = KiroraError("the sign-in is taking too long; try again")
 
 /// The app's in-app and inbox listeners, and the inbox as they last heard it.
 final class InAppListeners: Sendable {

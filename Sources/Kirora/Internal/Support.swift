@@ -232,12 +232,12 @@ final class InTurn: @unchecked Sendable {
 
     /// Gives `operation` its turn before returning.
     @discardableResult
-    func start(_ operation: @escaping @Sendable () async throws -> Void) -> Task<Void, Error> {
+    func start<Answer: Sendable>(_ operation: @escaping @Sendable () async throws -> Answer) -> Task<Answer, Error> {
         last.withLock { last in
             let previous = last
             let task = Task {
                 await previous?.value
-                try await operation()
+                return try await operation()
             }
             last = Task { _ = try? await task.value }
             return task

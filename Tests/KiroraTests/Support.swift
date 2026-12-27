@@ -443,7 +443,7 @@ final class FakePresenter: InAppPresenter, @unchecked Sendable {
     func colorSchemeChanged() async { colorSchemeChanges.withLock { $0 += 1 } }
 
     let inboxOpened = Locked(0)
-    func openInbox(_ client: Kirora) async { inboxOpened.withLock { $0 += 1 } }
+    func openInbox(_ client: Kirora) async { if !Task.isCancelled { inboxOpened.withLock { $0 += 1 } } }
     func closeInbox() async { inboxOpened.withLock { $0 = max(0, $0 - 1) } }
 
     /// The message on screen leaves it.

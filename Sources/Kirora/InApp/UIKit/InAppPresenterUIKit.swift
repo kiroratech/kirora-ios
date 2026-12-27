@@ -24,7 +24,8 @@ final class UIKitInAppPresenter: InAppPresenter {
     }
 
     func openInbox(_ client: Kirora) async {
-        await MainActor.run { InboxPanelWindow.open(client) }
+        // Closed meanwhile: checked here, so a close either cancels this or finds the panel.
+        await MainActor.run { if !Task.isCancelled { InboxPanelWindow.open(client) } }
     }
 
     func closeInbox() async {

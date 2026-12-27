@@ -183,6 +183,23 @@ final class Identity: @unchecked Sendable {
         }
     }
 
+    /// Whose an inbox change called now is: the user a sign-in under way signs in, or whoever
+    /// is signed in; never a later one's. Waits for that sign-in for `seconds` at most, and
+    /// not for the push registration that follows. Nil with nobody signed in, or signing out.
+    func startFindingInboxUser(within seconds: Double) -> Task<SignedInUser?, Error> {
+        state.withLock { state in
+            guard state.logoutsBeforeSignIn == state.logouts else { return Task { nil } }
+            let signedIn = state.user
+            guard state.isSignInUnderWay, let arriving = state.arriving, let arrival = state.arrival else { return Task { signedIn } }
+            return Task {
+                await arriving.wait(upTo: seconds)
+                guard arriving.isOpen else { throw signInTooSlow }
+                // One that failed leaves whoever was signed in.
+                return arrival.current ?? signedIn
+            }
+        }
+    }
+
     /// A logout has begun since `user` signed in.
     func isLeaving(_ user: SignedInUser) -> Bool {
         state.withLock { user.logoutsBefore != $0.logouts }

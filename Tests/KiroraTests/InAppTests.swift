@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Kirora
+@_spi(Wrapper) @testable import Kirora
 
 struct EventStreamParserTests {
     @Test func readsEventsAcrossChunksAndLineEndings() throws {
@@ -2049,6 +2049,75 @@ struct InAppShowingTests {
         #expect(await eventually { kirora.getInboxMessages().first?.read == true })
     }
 
+    /// Sent together, the second could reach Kirora first.
+    @Test func inboxChangesReachKiroraInTheOrderMade() async throws {
+        let (app, kirora, _) = try await withInbox { request in
+            guard request.path == "/client/v1/inbox/a/read" else { return nil }
+            let read = request.body?["read"] == .bool(true)
+            return FakeAnswer(status: 200, body: .object(["data": .object(["unreadCount": .int(read ? 0 : 1)])]), delay: read ? 0.3 : 0)
+        }
+        func sent() -> [JSONValue?] { app.server.requests("PUT", "/client/v1/inbox/a/read").map { $0.body?["read"] } }
+        let read = kirora.startMarkInboxMessageRead("a"), unread = kirora.startMarkInboxMessageRead("a", read: false)
+        // Both show at once; only the first has gone.
+        #expect(await eventually { await kirora.inApp!.inApp.inbox.entries["a"]?.read == false && sent().count == 1 })
+        await settle(0.05)
+        #expect(sent() == [.bool(true)])
+        try await read.value
+        try await unread.value
+        #expect(sent() == [.bool(true), .bool(false)])
+        #expect(kirora.getInboxMessages().first?.read == false)
+    }
+
+    @Test func openingAnInboxMessageMarksItReadInItsPlace() async throws {
+        // The first fails: what follows is still sent.
+        let (app, kirora, _) = try await withInbox { request in
+            guard request.path == "/client/v1/inbox/a/read" else { return nil }
+            return request.body?["read"] == .bool(true) ? FakeAnswer(status: 500, body: nil, delay: 0.2) : .ok(.object(["unreadCount": .int(1)]))
+        }
+        kirora.openInboxMessage("a")
+        try await kirora.startMarkInboxMessageRead("a", read: false).value
+        #expect(app.server.requests("PUT", "/client/v1/inbox/a/read").map { $0.body?["read"] } == [.bool(true), .bool(false)])
+        #expect(kirora.getInboxMessages().first?.read == false)
+    }
+
+    @Test func anInboxChangeIsItsUsersThoughTheySignOutNext() async throws {
+        let (app, kirora, _) = try await withInbox { $0.method == "DELETE" && $0.path == "/client/v1/inbox/a" ? FakeAnswer(status: 204, body: nil, delay: 0.1) : nil }
+        let deleted = kirora.startDeleteInboxMessage("a")
+        let leaving = kirora.startLogout()
+        // Called after the logout: nobody's.
+        let late = kirora.startMarkAllInboxMessagesRead()
+        let next = kirora.startIdentify(userToken("u2"))
+        await leaving.value
+        try await deleted.value
+        #expect(app.server.requests("DELETE", "/client/v1/inbox/a").map { subjectOf($0.token ?? "") } == ["u1"])
+        await #expect(throws: KiroraError.self) { try await late.value }
+        try await next.value
+        #expect(app.server.requests("POST", "/client/v1/inbox/read-all").isEmpty)
+        // The next user's go as theirs, called while they sign in or after.
+        try await kirora.startMarkAllInboxMessagesRead().value
+        #expect(app.server.requests("POST", "/client/v1/inbox/read-all").map { subjectOf($0.token ?? "") } == ["u2"])
+    }
+
+    @Test func closingTheInboxCancelsAnOpenStillWaiting() async throws {
+        let (app, presenter) = withPresenter()
+        let arrived = Locked(false)
+        let kirora = app.start(fetchUserToken: {
+            while !arrived.current { await sleep(seconds: 0.01) }
+            return userToken("u1")
+        }, trackSessions: false)
+        app.lifecycle.fire(.launched)
+        let signIn = kirora.startIdentify()
+        kirora.openInbox()
+        kirora.closeInbox()
+        arrived.withLock { $0 = true }
+        try await signIn.value
+        await settle(0.3)
+        #expect(presenter.inboxOpened.current == 0)
+        // Only that one: the next opens.
+        kirora.openInbox()
+        #expect(await eventually { presenter.inboxOpened.current == 1 })
+    }
+
     @Test func aRefusedReadDoesntUndoAReadAllMadeAfterIt() async throws {
         let (app, kirora, _) = try await withInbox { request in
             switch request.path {
@@ -3208,7 +3277,7 @@ struct InAppShowingTests {
         try await kirora.identify(userToken("u1"))
         refusing(app) { $0.hasSuffix("/inbox/read-all") }
         // The app's own call hears it itself.
-        await #expect(throws: (any Error).self) { try await kirora.inboxCall(fromPanel: fromPanel) { try await $0.markAllRead() } }
+        await #expect(throws: (any Error).self) { try await kirora.beginMarkAllInboxMessagesRead(fromPanel: fromPanel).value }
         await settle(0.3)
         #expect(reasons.current == (fromPanel ? 1 : 0))
     }

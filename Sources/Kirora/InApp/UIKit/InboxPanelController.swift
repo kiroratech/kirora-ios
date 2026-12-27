@@ -319,9 +319,9 @@ final class InboxPanelController: UITableViewController {
 
     /// Read, unread or deleted on every device; a change that fails is undone in the list
     /// already, and the notice says so.
-    private func change(_ body: @escaping @Sendable () async throws -> Void) {
+    private func change(_ sent: Task<Void, Error>) {
         Task { [weak self] in
-            do { try await body() } catch { self?.showChangeFailed() }
+            do { try await sent.value } catch { self?.showChangeFailed() }
         }
     }
 
@@ -358,7 +358,7 @@ final class InboxPanelController: UITableViewController {
 
     private func readAllTapped() {
         guard let client else { return }
-        change { try await client.inboxCall(fromPanel: true) { try await $0.markAllRead() } }
+        change(client.beginMarkAllInboxMessagesRead(fromPanel: true))
     }
 
     /// VoiceOver's escape gesture (two fingers in a Z) closes the inbox, as the back button does.
@@ -452,9 +452,9 @@ final class InboxPanelController: UITableViewController {
     /// whose screen it would hide, and stays for one in the browser or another app.
     private func open(_ message: KiroraInboxMessage, button: KiroraInboxButtonType?) {
         guard let client else { return }
+        let opening = client.beginOpeningInboxMessage(message.messageId, button: button)
         Task { [weak self] in
-            let openedInApp = await client.openInboxLink(message.messageId, button: button)
-            if openedInApp, let self, !self.embedded { self.close() }
+            if await opening.value, let self, !self.embedded { self.close() }
         }
     }
 
@@ -463,13 +463,13 @@ final class InboxPanelController: UITableViewController {
         var options: [InboxOption] = [
             (words(message.read ? .markAsUnread : .markAsRead), false, { [weak self] in
                 guard let client = self?.client else { return }
-                self?.change { try await client.inboxCall(fromPanel: true) { try await $0.markRead(message.messageId, read: !message.read) } }
+                self?.change(client.beginMarkInboxMessageRead(message.messageId, read: !message.read, fromPanel: true))
             }),
         ]
         if message.deletable {
             options.append((words(.delete), true, { [weak self] in
                 guard let client = self?.client else { return }
-                self?.change { try await client.inboxCall(fromPanel: true) { try await $0.deleteInboxMessage(message.messageId) } }
+                self?.change(client.beginDeleteInboxMessage(message.messageId, fromPanel: true))
             }))
         }
         return options

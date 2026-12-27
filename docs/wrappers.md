@@ -132,7 +132,10 @@ gave none) is a failed fetch, as `fail` is.
   `setPushConsent()` the same way, with `kirora.startSetPushConsent(granted)`, so a choice
   is never recorded for the next user. Forward `setPushEnabled()` with
   `kirora.startSetPushEnabled(enabled)`, which saves the choice before it returns. The last
-  call wins, so the wrapper needs no queue of its own.
+  call wins, so the wrapper needs no queue of its own. The inbox's changes work the same
+  way: `kirora.startMarkInboxMessageRead(id, read:)`, `kirora.startMarkAllInboxMessagesRead()`
+  and `kirora.startDeleteInboxMessage(id)`. Kirora hears them in the order you call them, as
+  the user they were called for, and a logout called next lets them go first.
 - **Taps.** The SDK reports the tap to Kirora and opens its link before the listener hears
   it (it waits up to 1.5 seconds for the report). Taps before the listener is attached (one
   that launched the app) are held, the latest ten, and delivered in order when it is. A tap

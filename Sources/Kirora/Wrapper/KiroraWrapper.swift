@@ -360,4 +360,18 @@ extension Kirora {
     /// closing the app can't lose it, and the last of several calls wins. The task ends as
     /// ``setPushEnabled(_:)`` does.
     public func startSetPushEnabled(_ enabled: Bool) -> Task<Void, Never> { beginSetPushEnabled(enabled) }
+
+    /// ``markInboxMessageRead(_:read:)`` for a wrapper. Its place among the inbox changes, and
+    /// whose it is, are fixed before this returns: a change called later never reaches Kirora
+    /// first, and a ``startLogout()`` called next lets it go. The task ends, or fails, as
+    /// ``markInboxMessageRead(_:read:)`` does.
+    public func startMarkInboxMessageRead(_ messageId: String, read: Bool = true) -> Task<Void, Error> {
+        beginMarkInboxMessageRead(messageId, read: read)
+    }
+
+    /// ``markAllInboxMessagesRead()`` for a wrapper, as ``startMarkInboxMessageRead(_:read:)``.
+    public func startMarkAllInboxMessagesRead() -> Task<Void, Error> { beginMarkAllInboxMessagesRead() }
+
+    /// ``deleteInboxMessage(_:)`` for a wrapper, as ``startMarkInboxMessageRead(_:read:)``.
+    public func startDeleteInboxMessage(_ messageId: String) -> Task<Void, Error> { beginDeleteInboxMessage(messageId) }
 }
