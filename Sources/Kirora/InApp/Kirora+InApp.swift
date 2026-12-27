@@ -126,7 +126,7 @@ public struct KiroraInboxTheme: Sendable, Equatable {
     }
 
     /// Any of the theme's colour names, such as `background`, `text`, `accent`,
-    /// `buttonText`, `link`, `mutedText` or `error`.
+    /// `buttonText`, `mutedText` or `error`.
     public var colors: [String: Color]
     /// A font the app bundles, by its name, such as `"Inter"`.
     public var fontFamily: String?

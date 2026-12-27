@@ -18,8 +18,6 @@ final class InboxCell: UITableViewCell {
         let line: UIColor
         /// The unread dot, as the workspace's `unreadIndicatorColor` says.
         let unread: UIColor
-        /// "Mark all as read" and a message's second button.
-        let link: UIColor
         let style: InAppStyle?
 
         @MainActor
@@ -33,7 +31,6 @@ final class InboxCell: UITableViewCell {
             background = style?.background ?? .systemBackground
             line = style?.divider ?? .separator
             unread = look.flatMap { style?.color(.named($0.unreadIndicatorColor)) } ?? accent
-            link = style?.color(.named("link")) ?? accent
         }
 
         /// The theme's font at `size` (its base of 16), scaled with the user's text size;
@@ -249,9 +246,9 @@ final class InboxCell: UITableViewCell {
             view.setTitle(button.title, for: .normal)
             view.titleLabel?.font = colors.font(15, .semibold, .subheadline)
             view.titleLabel?.adjustsFontForContentSizeCategory = true
-            view.setTitleColor(index == 0 ? colors.buttonText : colors.link, for: .normal)
+            view.setTitleColor(index == 0 ? colors.buttonText : colors.accent, for: .normal)
             view.backgroundColor = index == 0 ? colors.accent : nil
-            view.edge = index == 0 ? nil : colors.link
+            view.edge = index == 0 ? nil : colors.accent
             view.layer.borderWidth = index == 0 ? 0 : 1
             view.layer.cornerRadius = 10
             view.contentEdgeInsets = UIEdgeInsets(top: 10, left: 16, bottom: 10, right: 16)

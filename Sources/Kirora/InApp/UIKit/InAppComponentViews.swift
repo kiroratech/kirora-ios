@@ -450,7 +450,7 @@ final class InAppComponentBuilder {
             if let actions = span.actions {
                 attributes[.link] = URL(string: "kirora-span:\(links.count)")!
                 attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue
-                if span.textColor == nil { attributes[.foregroundColor] = style.accent }
+                if span.textColor == nil { attributes[.foregroundColor] = style.link }
                 links.append(actions)
             }
             result.append(NSAttributedString(string: style.words(span.text, textStyle), attributes: attributes))
@@ -509,7 +509,9 @@ final class InAppComponentBuilder {
         // As tall as its words, never stretched to fill a column's spare height.
         view.setContentHuggingPriority(.defaultHigh, for: .vertical)
         let filled = button.variant == .primary || button.backgroundColor != nil
-        let textColor: UIColor = filled ? style.buttonText : style.accent
+        // By its variant, whatever its fill: Kirora sends a `textColor` where that couldn't
+        // be read (format 8.4).
+        let textColor = button.variant == .primary ? style.buttonText : style.accent
         let title = style.attributes(button.style, size: 16, weight: .semibold, lineHeight: 22.0 / 16, color: textColor, align: .center)
         view.setAttributedTitle(NSAttributedString(string: style.words(button.text, button.style), attributes: title), for: .normal)
         view.titleLabel?.numberOfLines = 0

@@ -52,6 +52,8 @@ struct InAppStyle {
     var accent: UIColor { named("accent") }
     var buttonText: UIColor { named("buttonText") }
     var error: UIColor { named("error") }
+    /// Linked words in text, never a button's (format 8.4).
+    var link: UIColor { color(.named("link")) ?? accent }
     /// A divider's line: the theme's `divider`, or the text at 15%. Never a control's edge.
     var divider: UIColor { named("divider") }
     /// A field's edge: the theme's `border`, or the text at half.

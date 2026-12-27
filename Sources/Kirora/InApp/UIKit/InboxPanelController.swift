@@ -165,7 +165,7 @@ final class InboxPanelController: UITableViewController {
         refreshControl?.accessibilityLabel = words(.refresh)
         heading.font = colors.font(20, .bold, .title3)
         heading.textColor = text
-        readAllButton.setTitleColor(colors.link, for: .normal)
+        readAllButton.setTitleColor(accent, for: .normal)
         readAllButton.titleLabel?.font = colors.font(14, .semibold, .subheadline)
         if !embedded { bar.restyle(colors) }
         view.backgroundColor = colors.background
