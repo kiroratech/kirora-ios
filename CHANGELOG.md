@@ -58,6 +58,9 @@
 - The look of the inbox button and list can be set in code, over the workspace's theme:
   the new `inboxTheme` option and `setInboxTheme(_:)`, with colours, a font, a text size,
   and light or dark mode.
+- An app with its own dark mode switch can draw in-app messages and the inbox to match:
+  the new `colorScheme` option and `setColorScheme(_:)`. A message on screen changes at
+  once, and the user keeps their answers and their step.
 - Pulling down the inbox while it's offline connects again at once.
 - With in-app messages on, the SDK sends your app's version when it connects, so segments
   can find users on an old version even if they never allowed push.

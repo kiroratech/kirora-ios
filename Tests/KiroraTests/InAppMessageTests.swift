@@ -300,8 +300,8 @@ struct InAppMessageCheckTests {
         // Out of range: left out; the rest still apply.
         #expect(theme.baseFontSize == nil)
         #expect(theme.borderRadius == 64)
-        #expect(theme.dark == true)
-        #expect(CheckedInboxTheme(KiroraInboxTheme(), log: Log(level: .none)).dark == nil)
+        #expect(theme.mode == .dark)
+        #expect(CheckedInboxTheme(KiroraInboxTheme(), log: Log(level: .none)).mode == nil)
     }
 
     @Test func theAppsInboxThemeWinsOverTheWorkspacesValueByValue() throws {
@@ -313,7 +313,7 @@ struct InAppMessageCheckTests {
         #expect(themed.theme.fontFamily == look.theme.fontFamily)
         #expect(themed.theme.borderRadius == look.theme.borderRadius)
         #expect(themed.theme.baseFontSize == 18)
-        #expect(themed.dark == false)
+        #expect(themed.colorScheme == .light)
         #expect(themed.icon == look.icon)
     }
 

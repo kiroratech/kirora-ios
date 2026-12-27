@@ -19,11 +19,14 @@ final class InAppListPicker: UITableViewController, UISearchResultsUpdating {
     /// The rows that match the search, as places in `rows`.
     private var found: [Int]
 
-    /// Shows `rows` over `presenter`, with `chosen` ticked and in view.
-    static func present(_ rows: [Row], title: String?, chosen: Int?, from presenter: UIViewController, onChoose: @escaping (Int) -> Void) {
+    /// Shows `rows` over `presenter`, in `view`'s light or dark mode, with `chosen` ticked
+    /// and in view.
+    static func present(_ rows: [Row], title: String?, chosen: Int?, for view: UIView, from presenter: UIViewController, onChoose: @escaping (Int) -> Void) {
         let picker = InAppListPicker(rows, chosen: chosen, onChoose: onChoose)
         picker.title = title
-        presenter.present(UINavigationController(rootViewController: picker), animated: true)
+        let screen = UINavigationController(rootViewController: picker)
+        InterfaceStyleFollower.keep(screen, like: view)
+        presenter.present(screen, animated: true)
     }
 
     private init(_ rows: [Row], chosen: Int?, onChoose: @escaping (Int) -> Void) {

@@ -296,7 +296,7 @@ final class InAppChoiceView: InAppQuestionView {
             let empties = !picker.info.required && !chosen.isEmpty
             let first = empties ? [InAppListPicker.Row(title: picker.placeholder ?? "Choose an option")] : []
             let current = options.firstIndex { chosen.contains($0.value) }.map { $0 + first.count }
-            InAppListPicker.present(first + options.map { .init(title: $0.label) }, title: info.label, chosen: current, from: presenter) { [weak self] row in
+            InAppListPicker.present(first + options.map { .init(title: $0.label) }, title: info.label, chosen: current, for: self, from: presenter) { [weak self] row in
                 guard let self else { return }
                 if empties, row == 0 { return self.empty() }
                 self.toggle(self.options[row - first.count].value)
@@ -316,6 +316,7 @@ final class InAppChoiceView: InAppQuestionView {
         }
         // The system sheet's own way out, in the SDK's English (format 6.1).
         sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        InterfaceStyleFollower.keep(sheet, like: self)
         sheet.popoverPresentationController?.sourceView = dropdown
         sheet.popoverPresentationController?.sourceRect = dropdown?.bounds ?? .zero
         presenter.present(sheet, animated: true)
@@ -796,7 +797,7 @@ final class InAppTextFieldView: InAppQuestionView {
         let current = display?.country(for: field)?.letters
         InAppListPicker.present(
             countries.map { .init(title: "\(flag($0.country.letters)) \($0.name) +\($0.country.code)", keywords: $0.country.letters) },
-            title: nil, chosen: countries.firstIndex { $0.country.letters == current }, from: presenter
+            title: nil, chosen: countries.firstIndex { $0.country.letters == current }, for: self, from: presenter
         ) { [weak self] row in
             guard let self else { return }
             self.display?.entered(countryKey(self.info.questionId), .text(countries[row].country.letters))

@@ -80,6 +80,12 @@ public struct KiroraOptions: Sendable {
     /// adds its own. Defaults to `https://api.kirora.io`.
     public var apiUrl: String
 
+    /// Light or dark mode for in-app messages and the inbox. Defaults to
+    /// ``KiroraColorScheme/system``. Set it if your app has its own dark-mode switch: most
+    /// messages are drawn in a window of their own, so they don't follow a style your app
+    /// sets on its windows. Change it later with ``Kirora/setColorScheme(_:)``.
+    public var colorScheme: KiroraColorScheme
+
     /// Restyles Kirora's inbox button and panel, over the workspace's theme. Change it
     /// later with ``Kirora/setInboxTheme(_:)``.
     public var inboxTheme: KiroraInboxTheme?
@@ -100,8 +106,10 @@ public struct KiroraOptions: Sendable {
         linkSchemes: [String] = [],
         allowCustomHtml: Bool = false,
         handleInAppAction: (@MainActor @Sendable (KiroraInAppAction) -> Void)? = nil,
+        colorScheme: KiroraColorScheme = .system,
         inboxTheme: KiroraInboxTheme? = nil
     ) {
+        self.colorScheme = colorScheme
         self.inboxTheme = inboxTheme
         self.inApp = inApp
         self.linkSchemes = linkSchemes

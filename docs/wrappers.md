@@ -101,6 +101,9 @@ let kirora = Kirora(options: KiroraOptions(
     allowCustomHtml: allowCustomHtml,
     // Only when the app has one: with it set, every app action counts as handled.
     handleInAppAction: hasInAppActionHandler ? { action in emit("kirora.inAppAction", action) } : nil,
+    // Only what the app set: .system when it left colorScheme out, and a nil `mode` in
+    // inboxTheme when it left that out, or the inbox stops following colorScheme.
+    colorScheme: colorScheme,
     inboxTheme: inboxTheme
 ))
 

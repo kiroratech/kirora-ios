@@ -340,7 +340,7 @@ Without the extension, there are no delivery reports, images or buttons. Taps st
 
 ## In-app messages and the inbox
 
-In-app messages are on by default and follow your workspace's setting. While a user is signed in and the app is in the foreground, the SDK keeps a connection to Kirora open. Kirora decides who gets which message and when. The SDK checks with Kirora just before it shows each one, and draws it with UIKit in your app's light or dark mode, at the user's text size and with VoiceOver support. Nothing needs setting up for modal, fullscreen and banner messages.
+In-app messages are on by default and follow your workspace's setting. While a user is signed in and the app is in the foreground, the SDK keeps a connection to Kirora open. Kirora decides who gets which message and when. The SDK checks with Kirora just before it shows each one, and draws it with UIKit in light or dark mode, at the user's text size and with VoiceOver support. Nothing needs setting up for modal, fullscreen and banner messages.
 
 ```swift
 let kirora = Kirora(options: KiroraOptions(
@@ -384,6 +384,23 @@ Button("Save") { save() }.kiroraElement("save-button") // SwiftUI
 saveButton.kiroraElementId = "save-button"              // UIKit
 ```
 
+### Light and dark mode
+
+Messages and the inbox follow the device's light or dark mode, or `UIUserInterfaceStyle` in your `Info.plist` if you set it. If your app has its own dark mode switch, set `colorScheme` to match it when you create the client, and call `setColorScheme(_:)` when the user changes it:
+
+```swift
+let kirora = Kirora(options: KiroraOptions(
+    clientKey: "kirora_pk_…",
+    colorScheme: .dark                                             // or .light, or .system (the default)
+))
+
+kirora.setColorScheme(.light)                                      // later, when the user changes it
+```
+
+Do this even if your app sets `overrideUserInterfaceStyle` on its window. Modal, fullscreen, banner and tooltip messages are drawn in a separate window, so they don't follow your window's style. With `.system`, inline messages and the inbox button and list follow the screen you put them in.
+
+A message on screen changes at once, and the user keeps their answers and their step. The choice isn't saved, so set it each time your app starts.
+
 ### The inbox
 
 `KiroraInboxButton()` (SwiftUI) or `KiroraInboxButtonView()` (UIKit) draws the inbox button as your workspace's inbox settings say, with the unread count, and opens the SDK's inbox panel. Put it where you want it, such as in a navigation bar. `openInbox()` opens the same panel from your own button. When the user taps a link in the panel, it closes if the link opens in your app: `handleDeepLink` returned `true`, or it's one of your app's own links. It stays open for a link in the browser or another app.
@@ -400,7 +417,7 @@ It has no title or close button, since the screen is yours. VoiceOver still read
 
 The inbox starts with the newest 100 messages. The list loads older ones as the user scrolls down, and reconnects when they pull down while offline.
 
-The button and the list follow your workspace's theme. To change their look in code, set `inboxTheme`, or call `setInboxTheme(_:)` later, for example when the user turns on dark mode in your app:
+The button and the list follow your workspace's theme. To change their look in code, set `inboxTheme`, or call `setInboxTheme(_:)` later:
 
 ```swift
 kirora.setInboxTheme(KiroraInboxTheme(
@@ -409,12 +426,11 @@ kirora.setInboxTheme(KiroraInboxTheme(
         "background": .init(light: "#FBF7F0", dark: "#101814"),
     ],
     fontFamily: "Inter",                                           // a font your app bundles
-    baseFontSize: 17,
-    mode: .dark                                                    // or .light, or .system (the default)
+    baseFontSize: 17
 ))
 ```
 
-What you leave out keeps the workspace's look, and `setInboxTheme(nil)` goes back to it. In-app messages don't change. `borderRadius` and `shadow` have no effect on iOS yet, because the panel fills the screen.
+What you leave out keeps the workspace's look, and `setInboxTheme(nil)` goes back to it. In-app messages don't change. The inbox follows `colorScheme`; set the theme's `mode` to `.light`, `.dark` or `.system` only if the inbox should differ from your messages. `borderRadius` and `shadow` have no effect on iOS yet, because the panel fills the screen.
 
 To draw your own list, read the messages and listen for changes. Show each message's whole title and body:
 
@@ -460,6 +476,7 @@ Without tracking consent, Kirora hears only the user's answers and a tap that sa
 | `apiUrl` | `https://api.kirora.io` | API address for staging or private deployments |
 | `beforeSend` | `nil` | Change or drop each event before it's stored |
 | `inApp` | on | `KiroraInAppOptions(enabled:startPaused:)`, or `.off` |
+| `colorScheme` | `.system` | `.system`, `.light` or `.dark`; how in-app messages and the inbox are drawn |
 | `inboxTheme` | `nil` | `KiroraInboxTheme`; the look of the inbox button and list, over your workspace's theme |
 | `linkSchemes` | `[]` | Schemes in-app links may open besides `https` |
 | `allowCustomHtml` | `false` | Show messages with custom HTML, sandboxed |
@@ -488,6 +505,7 @@ Without tracking consent, Kirora hears only the user's answers and a tap that sa
 | `addInAppListener(_:) -> KiroraListenerRegistration` | Hears messages shown, clicked, dismissed and failed |
 | `openInbox()` / `closeInbox()` | Opens or closes the SDK's inbox panel |
 | `addInboxListener(_:) -> KiroraListenerRegistration` | Hears the inbox at once and on every change |
+| `setColorScheme(_ scheme: KiroraColorScheme)` | Changes messages and the inbox to light or dark mode, or to follow the device |
 | `setInboxTheme(_ theme: KiroraInboxTheme?)` | Changes the look of the inbox button and list; `nil` goes back to your workspace's |
 | `getInboxMessages() -> [KiroraInboxMessage]` | The inbox messages loaded so far, newest first |
 | `fetchNextInboxPage() async throws` | Loads the next older messages; does nothing when there are none |

@@ -11,8 +11,8 @@ struct InboxLook: Sendable, Equatable {
     var unreadIndicatorColor: String
     var showUnreadCount: Bool
     var theme: InAppTheme
-    /// Light or dark, as the app's theme sets it; nil as the device is set.
-    var dark: Bool?
+    /// The app's: its inbox theme's mode, or its `colorScheme`.
+    var colorScheme = KiroraColorScheme.system
 
     /// Reads `connected`'s `inbox`; nil when it isn't usable.
     init?(_ raw: JSONValue?) {
@@ -156,8 +156,8 @@ struct CheckedInboxTheme: Sendable, Equatable {
     var fontFamily: String?
     var baseFontSize: Int?
     var borderRadius: Int?
-    /// nil: as the device is set.
-    var dark: Bool?
+    /// nil: as the app's `colorScheme`.
+    var mode: KiroraColorScheme?
 
     /// Leaves out what isn't valid, with an error logged, as the web does.
     init(_ theme: KiroraInboxTheme, log: Log) {
@@ -179,11 +179,7 @@ struct CheckedInboxTheme: Sendable, Equatable {
         if let radius = theme.borderRadius {
             if (0...64).contains(radius) { borderRadius = radius } else { drop("borderRadius") }
         }
-        switch theme.mode {
-        case .system: dark = nil
-        case .light: dark = false
-        case .dark: dark = true
-        }
+        mode = theme.mode
     }
 }
 
@@ -232,7 +228,7 @@ extension InboxLook {
             baseFontSize: theme.baseFontSize ?? self.theme.baseFontSize,
             borderRadius: theme.borderRadius ?? self.theme.borderRadius
         )
-        look.dark = theme.dark
+        look.colorScheme = theme.mode ?? colorScheme
         return look
     }
 

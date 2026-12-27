@@ -28,6 +28,8 @@ actor InApp {
             linkSchemes: [], track: { _, _ in }, requestPush: { false }, recordMarketingConsent: { _ in }, signedIn: { nil },
             log: Log(level: .none)
         ))
+        /// The app's light or dark choice now.
+        var colorScheme: @Sendable () -> KiroraColorScheme = { .system }
         /// Whether this device has not been asked for push permission yet, for a push
         /// primer (format 4.6).
         var pushUnasked: @Sendable () async -> Bool = { false }
@@ -1086,7 +1088,8 @@ actor InApp {
             },
             expiresAt: shown.expiresAt.addingTimeInterval(-(serverClockOffset ?? 0)),
             scene: deps.scene,
-            fits: { [scene = deps.scene] stepId in message.fits(stepId, on: scene.screen, onDemand: onDemand) }
+            fits: { [scene = deps.scene] stepId in message.fits(stepId, on: scene.screen, onDemand: onDemand) },
+            colorScheme: deps.colorScheme
         )
         let shownBefore = held[messageId]?.progress.wasShown ?? false
         held[messageId]?.progress.clock.shown = true

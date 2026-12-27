@@ -12,6 +12,8 @@ protocol InAppPresenter: Sendable {
     func remove(_ messageId: String, _ how: InAppPresentation) async
     /// Scrolls to the element a tour goes on from, if it isn't on screen.
     func bringIntoView(_ elementId: String) async
+    /// The app's ``InAppShowing/colorScheme`` changed: messages on screen take it.
+    func colorSchemeChanged() async
     /// Opens the SDK's inbox panel for `client`, or closes it.
     func openInbox(_ client: Kirora) async
     func closeInbox() async
@@ -37,6 +39,8 @@ struct InAppShowing: Sendable {
     /// Whether the step with this id may show on the screen the app is on now: the
     /// controller's rule, so the two never differ.
     var fits: @Sendable (String) -> Bool = { _ in true }
+    /// The app's light or dark choice now.
+    var colorScheme: @Sendable () -> KiroraColorScheme = { .system }
     /// Set when the message is to go, before ``InAppPresenter/remove(_:_:)``: one not drawn
     /// yet, which `remove` can't find, never is.
     var removed = Locked<InAppPresentation?>(nil)

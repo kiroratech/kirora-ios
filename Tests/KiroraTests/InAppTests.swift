@@ -1158,12 +1158,12 @@ struct InAppShowingTests {
         // The button and an open panel draw again with it.
         #expect(await eventually { heard.current == 2 })
         #expect(kirora.inAppListeners.look?.theme.colors["accent"]?.dark == RGBA(hex: "#000000"))
-        #expect(kirora.inAppListeners.look?.dark == true)
+        #expect(kirora.inAppListeners.look?.colorScheme == .dark)
         // The same theme again changes nothing; none goes back to the workspace's.
         kirora.setInboxTheme(KiroraInboxTheme(colors: ["accent": "#000000"], mode: .dark))
         kirora.setInboxTheme(nil)
         #expect(await eventually { heard.current == 3 })
-        #expect(kirora.inAppListeners.look?.dark == nil)
+        #expect(kirora.inAppListeners.look?.colorScheme == .system)
     }
 
     /// The words come from Kirora, so an app opened offline still needs the last ones.
@@ -1191,11 +1191,55 @@ struct InAppShowingTests {
         let (app, _) = withPresenter()
         let kirora = app.start(trackSessions: false, options: { $0.inboxTheme = KiroraInboxTheme(colors: ["accent": "#0F7B5F"], mode: .dark) })
         let look = kirora.inAppListeners.look
-        #expect(look?.dark == true)
+        #expect(look?.colorScheme == .dark)
         #expect(look?.theme.colors["accent"]?.light == RGBA(hex: "#0F7B5F"))
         #expect(look?.theme.colors["background"]?.dark == .black)
         kirora.setInboxTheme(nil)
         #expect(kirora.inAppListeners.look == nil)
+    }
+
+    @Test func theInboxFollowsTheColorSchemeUnlessItsThemeHasAMode() async {
+        let (app, _) = withPresenter()
+        let kirora = app.start(trackSessions: false, options: { $0.colorScheme = .dark })
+        func scheme() -> KiroraColorScheme? { kirora.inAppListeners.look?.colorScheme }
+        #expect(scheme() == .dark)
+        // A theme without a mode leaves it; one with a mode wins, `system` included.
+        kirora.setInboxTheme(KiroraInboxTheme(colors: ["accent": "#000000"]))
+        #expect(scheme() == .dark)
+        kirora.setInboxTheme(KiroraInboxTheme(mode: .system))
+        #expect(scheme() == .system)
+        kirora.setInboxTheme(KiroraInboxTheme(mode: .light))
+        #expect(scheme() == .light)
+        kirora.setInboxTheme(nil)
+        #expect(scheme() == .dark)
+        // The button and an open panel draw again with a new one, once.
+        let heard = Locked(0)
+        let registration = kirora.addInboxListener { _ in heard.withLock { $0 += 1 } }
+        defer { registration.remove() }
+        #expect(await eventually { heard.current == 1 })
+        kirora.setColorScheme(.light)
+        kirora.setColorScheme(.light)
+        #expect(await eventually { heard.current == 2 })
+        #expect(scheme() == .light)
+        // Back to the device's, with nothing else set: no look of the app's.
+        kirora.setColorScheme(.system)
+        #expect(await eventually { heard.current == 3 })
+        #expect(kirora.inAppListeners.look == nil)
+    }
+
+    @Test func aMessageOnScreenTakesANewColorScheme() async throws {
+        let (app, presenter) = withPresenter()
+        let (kirora, stream) = try await signedIn(app, options: { $0.colorScheme = .light })
+        stream.send("connected", connectedEvent())
+        stream.send("delivery", inAppDelivery("m1"))
+        #expect(await eventually { presenter.showing("m1") != nil })
+        #expect(presenter.showing("m1")?.colorScheme() == .light)
+        kirora.setColorScheme(.dark)
+        #expect(presenter.showing("m1")?.colorScheme() == .dark)
+        #expect(await eventually { presenter.colorSchemeChanges.current == 1 })
+        // The same message, still up: neither drawn again nor taken off.
+        #expect(presenter.shownIds == ["m1"])
+        #expect(presenter.onScreen == ["m1"])
     }
 
     @Test func theInboxThemeFromTheOptionsApplies() async throws {

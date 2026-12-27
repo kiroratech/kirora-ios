@@ -438,6 +438,10 @@ final class FakePresenter: InAppPresenter, @unchecked Sendable {
         await whileScrolling.current?()
     }
 
+    /// How often it was told the app's light or dark choice changed.
+    let colorSchemeChanges = Locked(0)
+    func colorSchemeChanged() async { colorSchemeChanges.withLock { $0 += 1 } }
+
     let inboxOpened = Locked(0)
     func openInbox(_ client: Kirora) async { inboxOpened.withLock { $0 += 1 } }
     func closeInbox() async { inboxOpened.withLock { $0 = max(0, $0 - 1) } }

@@ -483,6 +483,7 @@ final class InboxPanelController: UITableViewController {
         sheet.addAction(UIAlertAction(title: words(.cancel), style: .cancel))
         sheet.popoverPresentationController?.sourceView = cell?.optionsButton ?? view
         sheet.popoverPresentationController?.sourceRect = cell?.optionsButton.bounds ?? .zero
+        InterfaceStyleFollower.keep(sheet, like: view)
         present(sheet, animated: true)
     }
 

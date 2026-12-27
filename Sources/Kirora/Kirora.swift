@@ -124,6 +124,7 @@ public final class Kirora: @unchecked Sendable {
         )
         let listeners = InAppListeners(linkSchemes: options.linkSchemes, log: log)
         listeners.setTheme(options.inboxTheme)
+        listeners.setColorScheme(options.colorScheme)
         inAppListeners = listeners
         inAppScene = environment.inAppScene
         // The client, for the in-app actions: set once it exists.
@@ -160,6 +161,7 @@ public final class Kirora: @unchecked Sendable {
             deps.inboxChanged = { listeners.inboxChanged($0, unreadCount: $1, hasMore: $2, look: $3) }
             deps.inboxStatus = { listeners.inboxStatusChanged($0) }
             deps.actions = ClientInAppActions(hooks)
+            deps.colorScheme = { listeners.colorScheme }
             deps.pushUnasked = { await push.status() == .unanswered }
             deps.visit = { tracker.visitNumber }
             deps.session = { tracker.currentSessionId }

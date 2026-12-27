@@ -18,6 +18,15 @@ public struct KiroraInAppOptions: Sendable, Equatable {
     public static let off = KiroraInAppOptions(enabled: false)
 }
 
+/// Light or dark mode, for ``KiroraOptions/colorScheme`` and ``KiroraInboxTheme/mode``.
+public enum KiroraColorScheme: String, Sendable, Equatable {
+    /// As the device is set, or the app's `Info.plist`. Something drawn in the app's own
+    /// screen (an inline message, the inbox list or button) follows that screen.
+    case system
+    case light
+    case dark
+}
+
 /// What happened to an in-app message, for ``Kirora/addInAppListener(_:)``. Never the
 /// answers or the content.
 public struct KiroraInAppEvent: Sendable, Equatable {
@@ -116,13 +125,6 @@ public struct KiroraInboxTheme: Sendable, Equatable {
         case none, small, large
     }
 
-    public enum Mode: String, Sendable, Equatable {
-        /// As the device is set.
-        case system
-        case light
-        case dark
-    }
-
     /// Any of the theme's colour names, such as `background`, `text`, `accent`,
     /// `buttonText`, `link`, `mutedText` or `error`.
     public var colors: [String: Color]
@@ -135,12 +137,13 @@ public struct KiroraInboxTheme: Sendable, Equatable {
     public var borderRadius: Int?
     /// The panel fills the screen on iPhone and iPad, so for now nothing in it is raised.
     public var shadow: Shadow?
-    /// `light` or `dark` for an app with its own dark-mode switch.
-    public var mode: Mode
+    /// Light or dark mode for the inbox alone. `nil`, the default, follows
+    /// ``KiroraOptions/colorScheme``; any other value wins over it, `system` included.
+    public var mode: KiroraColorScheme?
 
     public init(
         colors: [String: Color] = [:], fontFamily: String? = nil, baseFontSize: Int? = nil,
-        borderRadius: Int? = nil, shadow: Shadow? = nil, mode: Mode = .system
+        borderRadius: Int? = nil, shadow: Shadow? = nil, mode: KiroraColorScheme? = nil
     ) {
         self.colors = colors
         self.fontFamily = fontFamily
@@ -235,9 +238,16 @@ extension Kirora {
         Task { await inApp.inApp.refreshInbox() }
     }
 
-    /// Replaces ``KiroraOptions/inboxTheme``, such as when the app's own dark-mode switch
-    /// is used: the inbox button and an open panel are drawn again with it at once. `nil`
-    /// goes back to the workspace's look. It never fails.
+    /// Replaces ``KiroraOptions/colorScheme``, such as when the app's own dark-mode switch
+    /// is used. A message on screen and an open inbox change at once, and the user keeps
+    /// their answers and their step. It isn't saved: set it again each time the app starts.
+    public func setColorScheme(_ scheme: KiroraColorScheme) {
+        guard inAppListeners.setColorScheme(scheme), let presenter = inApp?.inApp.deps.presenter else { return }
+        Task { await presenter.colorSchemeChanged() }
+    }
+
+    /// Replaces ``KiroraOptions/inboxTheme``: the inbox button and an open panel are drawn
+    /// again with it at once. `nil` goes back to the workspace's look. It never fails.
     public func setInboxTheme(_ theme: KiroraInboxTheme?) {
         inAppListeners.setTheme(theme)
     }
@@ -351,6 +361,8 @@ final class InAppListeners: Sendable {
         var look: InboxLook?
         /// The app's `inboxTheme`, as checked, over `look`.
         var theme: CheckedInboxTheme?
+        /// The app's `colorScheme`, for messages, and the inbox unless `theme` has a mode.
+        var colorScheme = KiroraColorScheme.system
         var status = InboxStatus.off
         var statusWatchers: [UUID: AppListener<InboxStatus>] = [:]
     }
@@ -366,12 +378,28 @@ final class InAppListeners: Sendable {
 
     var inbox: KiroraInboxState { state.current.latest }
     var status: InboxStatus { state.current.status }
-    /// The workspace's look with the app's theme over it, as the SDK's inbox draws it. Over
-    /// the SDK's own until the workspace's arrives; nil with neither.
+    var colorScheme: KiroraColorScheme { state.current.colorScheme }
+    /// The workspace's look with the app's theme and colour scheme over it, as the SDK's
+    /// inbox draws it. Over the SDK's own until the workspace's arrives; nil with none.
     var look: InboxLook? {
-        let (look, theme) = state.withLock { ($0.look, $0.theme) }
-        guard let theme else { return look }
-        return (look ?? .own).with(theme)
+        let (look, theme, scheme) = state.withLock { ($0.look, $0.theme, $0.colorScheme) }
+        guard theme != nil || scheme != .system else { return look }
+        var shown = look ?? .own
+        shown.colorScheme = scheme
+        return theme.map(shown.with) ?? shown
+    }
+
+    /// `colorScheme` and `setColorScheme(_:)`: the button and an open panel hear it at once.
+    /// False when it was that already.
+    @discardableResult
+    func setColorScheme(_ scheme: KiroraColorScheme) -> Bool {
+        state.withLock { state in
+            guard state.colorScheme != scheme else { return false }
+            state.colorScheme = scheme
+            // An inbox with a mode of its own looks the same.
+            if state.theme?.mode == nil { state.inbox.values.forEach { $0.send(state.latest) } }
+            return true
+        }
     }
 
     /// `inboxTheme` and `setInboxTheme(_:)`: the button and an open panel hear it at once.

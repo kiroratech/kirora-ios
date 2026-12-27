@@ -336,7 +336,41 @@ extension InboxLook {
 }
 
 extension Optional where Wrapped == InboxLook {
-    /// Light or dark as the app's inbox theme says; as the device is, without one.
-    var interfaceStyle: UIUserInterfaceStyle { self?.dark.map { $0 ? .dark : .light } ?? .unspecified }
+    /// Light or dark as the app says; as the device is, without a look.
+    var interfaceStyle: UIUserInterfaceStyle { self?.colorScheme.interfaceStyle ?? .unspecified }
+}
+
+extension KiroraColorScheme {
+    /// For `overrideUserInterfaceStyle`.
+    var interfaceStyle: UIUserInterfaceStyle {
+        switch self {
+        case .system: return .unspecified
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
+
+/// Keeps a screen opened from a view, such as a sheet of options, in the view's light or
+/// dark mode, whatever sets or changes it. The screen wouldn't follow by itself: it isn't
+/// inside the view. Hidden in the view, which has one at most.
+final class InterfaceStyleFollower: UIView {
+    private weak var screen: UIViewController?
+
+    /// Call before presenting `screen`.
+    static func keep(_ screen: UIViewController, like view: UIView) {
+        view.subviews.forEach { ($0 as? InterfaceStyleFollower)?.removeFromSuperview() }
+        let follower = InterfaceStyleFollower()
+        follower.isHidden = true
+        follower.screen = screen
+        view.addSubview(follower)
+        screen.overrideUserInterfaceStyle = view.traitCollection.userInterfaceStyle
+    }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        guard window != nil else { return }
+        screen?.overrideUserInterfaceStyle = traitCollection.userInterfaceStyle
+    }
 }
 #endif
