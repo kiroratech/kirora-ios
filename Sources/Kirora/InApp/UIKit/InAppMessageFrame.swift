@@ -20,7 +20,7 @@ final class InAppMessageFrame {
     private let close = InAppButton(type: .custom)
     private let closeDisc = UIView()
     /// Behind the close button is the theme's background, not another colour or a gradient.
-    private var isCloseOnThemeBackground = true
+    private var isCloseOnGradient = false
     private let clip = InAppBoxView()
     private let fade = InAppFadeView()
     /// A box over the app keeps its last buttons in view below the rest, under a rule that
@@ -299,22 +299,24 @@ final class InAppMessageFrame {
         fade.colors = background
         closeDisc.backgroundColor = background.withAlphaComponent(0.85)
         // The disc covers a gradient. The card is laid out next, which updates the close's colour.
-        isCloseOnThemeBackground = box.backgroundColor == .named("background") && (box.gradient == nil || closeIsOverContent)
+        isCloseOnGradient = box.gradient != nil && !closeIsOverContent
     }
 
-    /// The close button's colour (correction 24): on the theme's background, the text at 60%;
-    /// on anything else, 80% of whichever of the text and the button text stands out more
-    /// from what's drawn behind its centre: its disc, or the card's gradient or colour.
+    /// The close button's colour (correction 24), from what's drawn behind its centre: the
+    /// card's gradient there, or the card's colour, which its disc has too. On the theme's
+    /// background as shown now, the text at 60%; on anything else, 80% of whichever of the
+    /// text and the button text stands out more.
     private func updateCloseColor() {
-        guard !isCloseOnThemeBackground, let fill = closeIsOverContent ? closeDisc.backgroundColor : card.fillColor(at: closeCenter) else {
+        let traits = card.traitCollection
+        func shown(_ color: UIColor) -> RGBA { RGBA(color.resolvedColor(with: traits)) }
+        guard let fill = isCloseOnGradient ? card.fillColor(at: closeCenter) : card.backgroundColor,
+              isCloseOnGradient || shown(fill) != shown(style.background) else {
             close.tintColor = style.text.withAlphaComponent(0.6)
             return
         }
-        let traits = card.traitCollection
-        let behind = RGBA(fill.resolvedColor(with: traits))
-        let text = style.text.resolvedColor(with: traits), buttonText = style.buttonText.resolvedColor(with: traits)
-        let isTextClearer = RGBA(text).contrast(with: behind) >= RGBA(buttonText).contrast(with: behind)
-        close.tintColor = (isTextClearer ? text : buttonText).withAlphaComponent(0.8)
+        let behind = shown(fill)
+        let isTextClearer = shown(style.text).contrast(with: behind) >= shown(style.buttonText).contrast(with: behind)
+        close.tintColor = (isTextClearer ? style.text : style.buttonText).withAlphaComponent(0.8)
     }
 
     /// The close button's centre in the card, for a mode that draws it on the card itself.
