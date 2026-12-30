@@ -194,9 +194,10 @@ final class InAppReports: @unchecked Sendable {
         // Answered in this send: never sent twice, even if storing failed.
         var answered = Set<String>()
         store.removeOld()
+        var batchLimit = Self.batchSize
         while !Task.isCancelled {
             let allowed = trackingAllowed()
-            let batch = store.first(Self.batchSize) { waiting in
+            let batch = store.first(batchLimit) { waiting in
                 waiting.owner == user.subject && !answered.contains(waiting.report.reportId) && (allowed || !waiting.isTracking)
             }
             guard !batch.isEmpty, !state.withLock({ $0.stopped }), identity.user?.subject == user.subject else { return true }
@@ -206,12 +207,23 @@ final class InAppReports: @unchecked Sendable {
                 if Task.isCancelled { return false }
                 // The user's token was refused: the app has heard, and the reports wait for
                 // the next sign-in rather than being tried with it again.
-                if (error as? KiroraApiError)?.status == 401 { return false }
-                log.debug("In-app reports not sent; trying again later", error)
-                scheduleRetry(after: error)
-                return false
+                let status = (error as? KiroraApiError)?.status
+                if status == 401 { return false }
+                // Too large: sent in halves, as on the web. One too large by itself is
+                // dropped, or it would hold back every report after it.
+                if status == 413, batch.count > 1 {
+                    batchLimit = (batch.count + 1) / 2
+                    continue
+                }
+                guard status == 413 else {
+                    log.debug("In-app reports not sent; trying again later", error)
+                    scheduleRetry(after: error)
+                    return false
+                }
+                log.error("An in-app report was dropped: too large to send", error)
+                batchLimit = Self.batchSize
             }
-            // Recorded, or malformed: either way, never sent again.
+            // Recorded, malformed or too large: never sent again.
             batch.forEach { answered.insert($0.reportId) }
             let done = answered
             store.remove { done.contains($0.report.reportId) }

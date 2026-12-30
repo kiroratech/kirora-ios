@@ -750,6 +750,28 @@ struct InAppReportTests {
         #expect(await eventually { kirora.inAppReportsWaiting == 0 })
     }
 
+    @Test func aReportTooLargeToSendHoldsBackNoOther() async throws {
+        let app = TestApp()
+        let allWait = Locked(false)
+        let accepted = Locked<[String]>([])
+        app.server.answer { request in
+            guard request.path == "/client/v1/in-app/reports" else { return nil }
+            let types = reportsIn(request).compactMap { $0["type"]?.stringValue }
+            if types.contains("clicked") { return .error(413, "PAYLOAD_TOO_LARGE") }
+            accepted.withLock { $0 += types }
+            // The rest are added meanwhile, so they go in one batch.
+            return FakeAnswer(status: 200, body: nil, canAnswer: { allWait.current })
+        }
+        let (kirora, presenter) = try await showing(app)
+        presenter.report("m1", .displayed)
+        presenter.report("m1", .clicked)
+        presenter.report("m1", .dismissed)
+        #expect(await eventually { kirora.inAppReportsWaiting == 3 })
+        allWait.withLock { $0 = true }
+        #expect(await eventually { kirora.inAppReportsWaiting == 0 })
+        #expect(accepted.current == ["displayed", "dismissed"])
+    }
+
     @Test func withoutConsentOnlyWhatTheContactEnteredIsSent() async throws {
         let app = TestApp()
         let (kirora, presenter) = try await showing(app, requireTrackingConsent: true)
