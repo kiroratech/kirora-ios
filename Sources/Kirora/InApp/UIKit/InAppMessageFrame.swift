@@ -19,6 +19,8 @@ final class InAppMessageFrame {
     let progress = UILabel()
     private let close = InAppButton(type: .custom)
     private let closeDisc = UIView()
+    /// Behind the close button is the theme's background, not another colour or a gradient.
+    private var isCloseOnThemeBackground = true
     private let clip = InAppBoxView()
     private let fade = InAppFadeView()
     /// A box over the app keeps its last buttons in view below the rest, under a rule that
@@ -64,6 +66,7 @@ final class InAppMessageFrame {
         // A tooltip's shadow is enough in dark mode.
         card.darkEdge = mode != .tooltip
         card.clipsToBounds = false
+        card.onFillChange = { [weak self] in self?.updateCloseColor() }
         card.translatesAutoresizingMaskIntoConstraints = false
         card.accessibilityViewIsModal = mode.interrupts
         // VoiceOver reads the message in its own language.
@@ -104,7 +107,7 @@ final class InAppMessageFrame {
                 bar.axis = .horizontal
                 bar.isLayoutMarginsRelativeArrangement = true
                 bar.insetsLayoutMarginsFromSafeArea = false
-                bar.layoutMargins = UIEdgeInsets(top: 4, left: 4, bottom: beside ? 4 : 0, right: 4)
+                bar.layoutMargins = UIEdgeInsets(top: closeInset, left: closeInset, bottom: beside ? closeInset : 0, right: closeInset)
                 if beside { closeHolder = bar } else { column.addArrangedSubview(bar) }
             }
         }
@@ -292,24 +295,32 @@ final class InAppMessageFrame {
         card.apply(box, style: style)
         clip.apply(Box(borderRadius: box.borderRadius), style: style)
         // Near enough to a gradient's at the foot, as on the web.
-        fade.colors = card.backgroundColor ?? style.background
-        setCloseColor(over: root.backgroundColor)
+        let background = card.backgroundColor ?? style.background
+        fade.colors = background
+        closeDisc.backgroundColor = background.withAlphaComponent(0.85)
+        // The disc covers a gradient. The card is laid out next, which updates the close's colour.
+        isCloseOnThemeBackground = box.backgroundColor == .named("background") && (box.gradient == nil || closeIsOverContent)
     }
 
-    /// The close button's colour on `fill`, the root's own: 80% of whichever of the text and
-    /// the button text stands out more; elsewhere the text at 60%.
-    private func setCloseColor(over fill: ColorValue?) {
-        closeDisc.backgroundColor = (style.color(fill) ?? style.background).withAlphaComponent(0.85)
-        guard let fill, fill != .named("background"), let under = style.color(fill) else {
+    /// The close button's colour (correction 24): on the theme's background, the text at 60%;
+    /// on anything else, 80% of whichever of the text and the button text stands out more
+    /// from what's drawn behind its centre: its disc, or the card's gradient or colour.
+    private func updateCloseColor() {
+        guard !isCloseOnThemeBackground, let fill = closeIsOverContent ? closeDisc.backgroundColor : card.fillColor(at: closeCenter) else {
             close.tintColor = style.text.withAlphaComponent(0.6)
             return
         }
-        let text = style.text, buttonText = style.buttonText
-        close.tintColor = UIColor { traits in
-            let under = under.resolvedColor(with: traits)
-            let a = text.resolvedColor(with: traits), b = buttonText.resolvedColor(with: traits)
-            return (RGBA(a).contrast(with: RGBA(under)) >= RGBA(b).contrast(with: RGBA(under)) ? a : b).withAlphaComponent(0.8)
-        }
+        let traits = card.traitCollection
+        let behind = RGBA(fill.resolvedColor(with: traits))
+        let text = style.text.resolvedColor(with: traits), buttonText = style.buttonText.resolvedColor(with: traits)
+        let isTextClearer = RGBA(text).contrast(with: behind) >= RGBA(buttonText).contrast(with: behind)
+        close.tintColor = (isTextClearer ? text : buttonText).withAlphaComponent(0.8)
+    }
+
+    /// The close button's centre in the card, for a mode that draws it on the card itself.
+    private var closeCenter: CGPoint {
+        let fromEdge = closeInset + 44 / 2
+        return CGPoint(x: message.rightToLeft ? fromEdge : card.bounds.width - fromEdge, y: fromEdge)
     }
 
     /// Keeps `buttons` in view below what scrolls; nil for none.

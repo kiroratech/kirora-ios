@@ -177,6 +177,8 @@ class InAppBoxView: UIView {
     /// The radius asked for; drawn at most half the shorter side, as CSS does, since
     /// continuous corners past that draw a bow tie.
     private(set) var radius: CGFloat = 0
+    /// Its size, or light or dark mode, may have changed, and with them its colour at a point.
+    var onFillChange: () -> Void = {}
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -244,6 +246,7 @@ class InAppBoxView: UIView {
         dashes?.frame = bounds
         dashes?.path = UIBezierPath(roundedRect: bounds.insetBy(dx: (dashes?.lineWidth ?? 0) / 2, dy: (dashes?.lineWidth ?? 0) / 2), cornerRadius: layer.cornerRadius).cgPath
         if shadow != .none { layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath }
+        onFillChange()
     }
 
     /// The colour drawn at `point`: the gradient's there, if it has one, over the plain fill.
@@ -268,7 +271,9 @@ class InAppBoxView: UIView {
 
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
         super.traitCollectionDidChange(previous)
-        if traitCollection.hasDifferentColorAppearance(comparedTo: previous) { refreshColors() }
+        guard traitCollection.hasDifferentColorAppearance(comparedTo: previous) else { return }
+        refreshColors()
+        onFillChange()
     }
 
     /// Layers take fixed colours: set again for the current mode.
