@@ -77,7 +77,7 @@
   never narrower than its longest word; past that, the button's words end in "…". A
   component's own corner radius goes up to 999, for circles and pills.
 - The inbox button takes the workspace's icon and colours as soon as they arrive, even
-  when no message changed.
+  when no message changed. In iOS 26's glass toolbars, its unread count keeps its colours.
 - `KiroraPlacement` in SwiftUI is the right height from its first layout on iOS 16 and
   later.
 - VoiceOver's escape gesture goes back a step in a modal, fullscreen message or tooltip,

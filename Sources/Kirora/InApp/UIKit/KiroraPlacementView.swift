@@ -292,7 +292,7 @@ public final class KiroraInboxButtonView: UIControl {
     /// The icon drawn last, so an inbox change doesn't load it again.
     private var drawnIcon: String?
     private let icon = UIImageView()
-    private let badge = BadgeLabel()
+    private let badge = UnreadCountBadge()
     private var listener: KiroraListenerRegistration?
     private weak var client: Kirora?
 
@@ -303,19 +303,19 @@ public final class KiroraInboxButtonView: UIControl {
         icon.translatesAutoresizingMaskIntoConstraints = false
         icon.isUserInteractionEnabled = false
         addSubview(icon)
-        badge.font = .systemFont(ofSize: 11, weight: .bold)
-        badge.textAlignment = .center
-        badge.layer.cornerRadius = 9
-        badge.clipsToBounds = true
         badge.isHidden = true
         badge.translatesAutoresizingMaskIntoConstraints = false
         addSubview(badge)
+        // A wide count moves in over the icon, as a glass toolbar cuts off what's outside the
+        // button. Too weak to widen the button instead.
+        let badgeAtIconsCorner = badge.centerXAnchor.constraint(equalTo: icon.trailingAnchor)
+        badgeAtIconsCorner.priority = UILayoutPriority(1)
         NSLayoutConstraint.activate([
             widthAnchor.constraint(greaterThanOrEqualToConstant: 44), heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
             icon.centerXAnchor.constraint(equalTo: centerXAnchor), icon.centerYAnchor.constraint(equalTo: centerYAnchor),
             icon.widthAnchor.constraint(equalToConstant: 24), icon.heightAnchor.constraint(equalToConstant: 24),
-            badge.centerXAnchor.constraint(equalTo: icon.trailingAnchor), badge.centerYAnchor.constraint(equalTo: icon.topAnchor, constant: 2),
-            badge.heightAnchor.constraint(equalToConstant: 18), badge.widthAnchor.constraint(greaterThanOrEqualToConstant: 18),
+            badgeAtIconsCorner, badge.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+            badge.centerYAnchor.constraint(equalTo: icon.topAnchor, constant: 4),
         ])
         isAccessibilityElement = true
         accessibilityTraits = .button
@@ -373,9 +373,9 @@ public final class KiroraInboxButtonView: UIControl {
         }
         let count = look.showUnreadCount ? change.unreadCount : 0
         badge.isHidden = count == 0
-        badge.text = count > 99 ? "99+" : "\(count)"
+        badge.countText = count > 99 ? "99+" : "\(count)"
         // The workspace's colour, or the default theme's accent.
-        badge.backgroundColor = look.style.named(look.unreadIndicatorColor)
+        badge.fillColor = look.style.named(look.unreadIndicatorColor)
         badge.textColor = look.style.buttonText
         accessibilityLabel = InboxLook.words(.title, look)
         // Read out only when the workspace shows it, as on the web.
@@ -389,11 +389,47 @@ public final class KiroraInboxButtonView: UIControl {
     }
 }
 
-/// The unread count: 5 points either side of the number.
-private final class BadgeLabel: UILabel {
+/// The unread count, in a filled capsule. Drawn here, not with a `UILabel`: iOS 26's glass
+/// toolbars recolour labels, which left the capsule blank.
+private final class UnreadCountBadge: UIView {
+    var countText = "" {
+        didSet {
+            guard countText != oldValue else { return }
+            invalidateIntrinsicContentSize()
+            setNeedsDisplay()
+        }
+    }
+    var fillColor = UIColor.clear { didSet { setNeedsDisplay() } }
+    var textColor = UIColor.clear { didSet { setNeedsDisplay() } }
+
+    init() {
+        super.init(frame: .zero)
+        isOpaque = false
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        contentMode = .redraw
+        for axis in [NSLayoutConstraint.Axis.horizontal, .vertical] { setContentHuggingPriority(.required, for: axis) }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    private var styledCount: NSAttributedString {
+        NSAttributedString(string: countText, attributes: [.font: UIFont.systemFont(ofSize: 11, weight: .bold), .foregroundColor: textColor])
+    }
+
+    /// 5 points either side of the number, and never narrower than a circle.
     override var intrinsicContentSize: CGSize {
-        let size = super.intrinsicContentSize
-        return CGSize(width: size.width + 10, height: size.height)
+        CGSize(width: max(ceil(styledCount.size().width) + 10, 18), height: 18)
+    }
+
+    /// UIKit draws it again when light or dark mode changes, so the colours follow.
+    override func draw(_ rect: CGRect) {
+        fillColor.setFill()
+        UIBezierPath(roundedRect: bounds, cornerRadius: bounds.height / 2).fill()
+        let text = styledCount
+        let size = text.size()
+        text.draw(at: CGPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2))
     }
 }
 #endif
