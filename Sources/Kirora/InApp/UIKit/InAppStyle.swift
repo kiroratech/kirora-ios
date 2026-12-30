@@ -141,6 +141,15 @@ extension UIColor {
     static func dynamic(light: RGBA, dark: RGBA) -> UIColor {
         UIColor { traits in UIColor(traits.userInterfaceStyle == .dark ? dark : light) }
     }
+
+    /// This colour and `share` (0 to 1) of `other`, channel by channel, as a gradient mixes them.
+    fileprivate func mixed(with other: UIColor, share: CGFloat) -> UIColor {
+        var from: (red: CGFloat, green: CGFloat, blue: CGFloat, alpha: CGFloat) = (0, 0, 0, 0), to = from
+        getRed(&from.red, green: &from.green, blue: &from.blue, alpha: &from.alpha)
+        other.getRed(&to.red, green: &to.green, blue: &to.blue, alpha: &to.alpha)
+        func mix(_ from: CGFloat, _ to: CGFloat) -> CGFloat { from + (to - from) * share }
+        return UIColor(red: mix(from.red, to.red), green: mix(from.green, to.green), blue: mix(from.blue, to.blue), alpha: mix(from.alpha, to.alpha))
+    }
 }
 
 extension UIFont {
@@ -234,6 +243,26 @@ class InAppBoxView: UIView {
         if shadow != .none { layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath }
     }
 
+    /// The colour drawn at `point`: the gradient's there, if it has one, over the plain fill.
+    func fillColor(at point: CGPoint) -> UIColor? {
+        let fill = backgroundColor?.resolvedColor(with: traitCollection)
+        guard let gradient, let stops = gradientSpec?.stops, let style, let first = stops.first, let last = stops.last else { return fill }
+        layoutIfNeeded()
+        // How far along the gradient's line the point is, from 0 to 100, as its stops are.
+        let start = gradient.startPoint
+        let line = CGVector(dx: gradient.endPoint.x - start.x, dy: gradient.endPoint.y - start.y)
+        let lengthSquared = line.dx * line.dx + line.dy * line.dy
+        guard lengthSquared > 0, bounds.width > 0, bounds.height > 0 else { return fill }
+        let at = ((point.x / bounds.width - start.x) * line.dx + (point.y / bounds.height - start.y) * line.dy) / lengthSquared * 100
+        let next = stops.first { CGFloat($0.at) >= at } ?? last
+        let previous = stops.last { CGFloat($0.at) < at } ?? first
+        let share = next.at > previous.at ? (at - CGFloat(previous.at)) / CGFloat(next.at - previous.at) : 0
+        func resolved(_ color: ColorValue) -> UIColor { (style.color(color) ?? .clear).resolvedColor(with: traitCollection) }
+        let color = resolved(previous.color).mixed(with: resolved(next.color), share: share)
+        guard let fill else { return color }
+        return fill.mixed(with: color.withAlphaComponent(1), share: color.cgColor.alpha)
+    }
+
     override func traitCollectionDidChange(_ previous: UITraitCollection?) {
         super.traitCollectionDidChange(previous)
         if traitCollection.hasDifferentColorAppearance(comparedTo: previous) { refreshColors() }
@@ -268,8 +297,12 @@ class InAppBoxView: UIView {
         guard let gradient, let angle = gradientSpec?.angle, bounds.width > 0, bounds.height > 0 else { return }
         let radians = Double(angle) * .pi / 180
         let (width, height) = (Double(bounds.width), Double(bounds.height))
-        let half = (abs(width * sin(radians)) + abs(height * cos(radians))) / 2
-        let dx = sin(radians) * half / width, dy = -cos(radians) * half / height
+        let length = abs(width * sin(radians)) + abs(height * cos(radians))
+        // The layer draws it in a unit square, then stretches that to the box, which would
+        // turn a slanted one: so the line is the one that's right once stretched.
+        let across = width * sin(radians) / length, down = -height * cos(radians) / length
+        let squared = across * across + down * down
+        let dx = across / squared / 2, dy = down / squared / 2
         gradient.startPoint = CGPoint(x: 0.5 - dx, y: 0.5 - dy)
         gradient.endPoint = CGPoint(x: 0.5 + dx, y: 0.5 + dy)
     }
