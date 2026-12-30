@@ -21,6 +21,9 @@ private struct StoredEvent: Codable, Sendable {
     /// For an event from before sign-in that continued a user's visit (after a relaunch,
     /// say), whose visit it was. Kept after adoption, so one given back is checked again.
     var sessionOwner: String?
+    /// The id of the latest logout under way that is to drop it: if the app closes first, the
+    /// next launch does.
+    var droppedByLogoutId: String?
 
     /// Owned by `owner` from now on. Leaves another user's visit: two users' visits are
     /// never joined.
@@ -30,6 +33,16 @@ private struct StoredEvent: Codable, Sendable {
         if let sessionOwner, sessionOwner != owner { entry.event.context["sessionId"] = nil }
         return entry
     }
+}
+
+/// An event the app's `beforeSend` is running for, by any client of the workspace: what
+/// happens to it meanwhile, as to those stored. In memory only, and without its content,
+/// which the hook may be there to hide.
+private struct FilteredEvent {
+    var owner: String?
+    let sessionId: String?
+    var sessionOwner: String?
+    var droppedByLogoutId: String?
 }
 
 /// Past this many, the oldest events are dropped (e.g. after a long time offline).
@@ -53,6 +66,8 @@ let maxQueuedBytes = 1_000_000
 final class EventQueue: @unchecked Sendable {
     private struct State {
         var stored: [StoredEvent] = []
+        /// By idempotency key.
+        var beingFiltered: [String: FilteredEvent] = [:]
         /// Each stored entry's encoded size, in step with `stored`.
         var sizes: [Int] = []
         var bytes = 0
@@ -72,10 +87,12 @@ final class EventQueue: @unchecked Sendable {
             trim()
         }
 
-        /// Gives entry `index` a new owner, its size changed by `change`: the owners' bytes,
-        /// worked out once by the caller for a whole loop.
-        mutating func setOwner(_ owner: String?, at index: Int, sizeChange change: Int) {
-            stored[index].owner = owner
+        /// Changes one member of entry `index`, and its size by `change`: worked out by the
+        /// caller, once for a whole loop where it's the same.
+        mutating func set(
+            _ member: WritableKeyPath<StoredEvent, String?>, to value: String?, at index: Int, sizeChange change: Int
+        ) {
+            stored[index][keyPath: member] = value
             sizes[index] += change
             bytes += change
         }
@@ -144,28 +161,55 @@ final class EventQueue: @unchecked Sendable {
 
     /// Queues `event`, dropping the oldest past the limits; an event larger than the whole
     /// byte budget is dropped itself. Returns how many `owner` may send now, leaving out
-    /// other users' events, which can't go in their batch.
+    /// other users' events, which can't go in their batch. `sessionOwner`: for one tracked
+    /// before sign-in, whose visit it continued.
     ///
     /// Never waits for the file: before it's read, the read writes what was added meanwhile
     /// together with what it read, so the file never holds less than it did.
     @discardableResult
-    /// `sessionOwner`: for one tracked before sign-in, whose visit it continued; one given
-    /// straight to a user who has signed in since (after `beforeSend`) is adopted by them.
     func add(_ event: QueuedEvent, owner: String?, sessionOwner: String? = nil) -> Int {
-        let unowned = StoredEvent(owner: nil, event: event, sessionOwner: sessionOwner)
-        let entry = owner.map { unowned.adopted(by: $0) } ?? unowned
-        let size = encodedSize(entry)
-        guard fileBytes(size, 1) <= maxQueuedBytes else {
-            log.error("\(event.name) not tracked: larger than the \(maxQueuedBytes)-byte queue")
-            return state.withLock { state in state.stored.lazy.filter { sendable($0, by: owner) }.count }
+        add(event) { _ in FilteredEvent(owner: owner, sessionId: nil, sessionOwner: sessionOwner) } ?? 0
+    }
+
+    /// The app's `beforeSend` starts on the event with `key`: until
+    /// ``finishFiltering(_:as:)``, a sign-in, a logout or a clear covers it as if it were
+    /// queued.
+    func beginFiltering(_ key: String, owner: String?, sessionId: String?, sessionOwner: String?) {
+        state.withLock { $0.beingFiltered[key] = FilteredEvent(owner: owner, sessionId: sessionId, sessionOwner: sessionOwner) }
+    }
+
+    /// Queues the event with `key` as `beforeSend` left it, for whoever it belongs to by now;
+    /// nil drops it. Returns as ``add(_:owner:sessionOwner:)``, or nil if it isn't queued: a
+    /// clear took it meanwhile.
+    func finishFiltering(_ key: String, as event: QueuedEvent?) -> Int? {
+        guard let event else {
+            state.withLock { $0.beingFiltered[key] = nil }
+            return nil
         }
-        let waiting = state.withLock { state -> Int in
-            state.append(entry, size: size)
-            state.trim()
-            if state.loaded { persist() }
-            return state.stored.lazy.filter { sendable($0, by: owner) }.count
+        return add(event) { $0.beingFiltered.removeValue(forKey: key) }
+    }
+
+    /// Queues `event` with the ownership `take` gives, read and stored in one step; nothing
+    /// if it gives none.
+    private func add(_ event: QueuedEvent, ownership take: (inout State) -> FilteredEvent?) -> Int? {
+        let (waiting, isTooLarge) = state.withLock { state -> (Int?, Bool) in
+            guard let ownership = take(&state) else { return (nil, false) }
+            let unowned = StoredEvent(
+                owner: nil, event: event, sessionOwner: ownership.sessionOwner,
+                droppedByLogoutId: ownership.droppedByLogoutId
+            )
+            let entry = ownership.owner.map { unowned.adopted(by: $0) } ?? unowned
+            let size = encodedSize(entry)
+            let isTooLarge = fileBytes(size, 1) > maxQueuedBytes
+            if !isTooLarge {
+                state.append(entry, size: size)
+                state.trim()
+                if state.loaded { persist() }
+            }
+            return (state.stored.lazy.filter { sendable($0, by: ownership.owner) }.count, isTooLarge)
         }
-        warnIfMemoryOnly()
+        if isTooLarge { log.error("\(event.name) not tracked: larger than the \(maxQueuedBytes)-byte queue") }
+        if waiting != nil, !isTooLarge { warnIfMemoryOnly() }
         return waiting
     }
 
@@ -185,21 +229,27 @@ final class EventQueue: @unchecked Sendable {
 
     /// Makes the events from before sign-in `owner`'s, as they sign in: from now on they go
     /// as `owner` or not at all, whoever signs in next. Returns their idempotency keys, for
-    /// ``release(_:owner:)``.
-    func adopt(_ owner: String, where include: (String) -> Bool = { _ in true }) -> Set<String> {
+    /// ``release(_:owner:)``. Those a logout is to drop only for a user it signs out.
+    func adopt(_ owner: String, isLeaving: Bool = false, where include: (String) -> Bool = { _ in true }) -> Set<String> {
         loadIfNeeded()
         return state.withLock { state in
             var adopted = Set<String>()
             let change = ownerBytes(owner)
             for index in state.stored.indices
-            where state.stored[index].owner == nil && include(state.stored[index].event.idempotencyKey) {
+            where state.stored[index].owner == nil && (isLeaving || state.stored[index].droppedByLogoutId == nil)
+                && include(state.stored[index].event.idempotencyKey) {
                 let entry = state.stored[index]
                 if let sessionOwner = entry.sessionOwner, sessionOwner != owner {
                     state.replace(at: index, with: entry.adopted(by: owner))
                 } else {
-                    state.setOwner(owner, at: index, sizeChange: change)
+                    state.set(\.owner, to: owner, at: index, sizeChange: change)
                 }
                 adopted.insert(entry.event.idempotencyKey)
+            }
+            for (key, event) in state.beingFiltered
+            where event.owner == nil && (isLeaving || event.droppedByLogoutId == nil) && include(key) {
+                state.beingFiltered[key]?.owner = owner
+                adopted.insert(key)
             }
             if !adopted.isEmpty {
                 state.trim()
@@ -218,11 +268,79 @@ final class EventQueue: @unchecked Sendable {
             let change = -ownerBytes(owner)
             for index in state.stored.indices
             where state.stored[index].owner == owner && keys.contains(state.stored[index].event.idempotencyKey) {
-                state.setOwner(nil, at: index, sizeChange: change)
+                state.set(\.owner, to: nil, at: index, sizeChange: change)
                 changed = true
             }
+            for key in keys where state.beingFiltered[key]?.owner == owner { state.beingFiltered[key]?.owner = nil }
             if changed { persist() }
         }
+    }
+
+    /// The visit `sessionId`, begun by nobody, is `owner`'s now: the events still waiting in
+    /// it leave it if someone else adopts them.
+    func setSessionOwner(_ owner: String, ofWaitingIn sessionId: String) {
+        let added = memberBytes("sessionOwner", owner)
+        state.withLock { state in
+            var changed = false
+            for index in state.stored.indices {
+                let entry = state.stored[index]
+                guard entry.owner == nil, entry.sessionOwner == nil, entry.event.context["sessionId"] == .string(sessionId) else { continue }
+                state.set(\.sessionOwner, to: owner, at: index, sizeChange: added)
+                changed = true
+            }
+            for (key, event) in state.beingFiltered
+            where event.owner == nil && event.sessionOwner == nil && event.sessionId == sessionId {
+                state.beingFiltered[key]?.sessionOwner = owner
+            }
+            if changed, state.loaded { persist() }
+        }
+    }
+
+    /// Marks the events `test` picks, by owner and key, as ones the logout `id` is to drop,
+    /// in place of any before it. If the app closes before the logout has dropped them,
+    /// they're dropped as the file is next read.
+    func markDropped(byLogout id: String, where test: (String?, String) -> Bool) {
+        changeDroppedByLogoutId(to: id) { owner, key, _ in test(owner, key) }
+    }
+
+    /// `owner` signed in again while a logout was signing them out: their events stay theirs.
+    func unmarkDropped(ownedBy owner: String) {
+        changeDroppedByLogoutId(to: nil) { stored, _, markedBy in stored == owner && markedBy != nil }
+    }
+
+    /// The logout `id` is over: what it leaves is no longer to be dropped.
+    func unmarkDropped(byLogout id: String) {
+        changeDroppedByLogoutId(to: nil) { _, _, markedBy in markedBy == id }
+    }
+
+    /// For the events `test` picks, by owner, key and the logout that is to drop them now.
+    /// Saved at once, not when the writes' spacing allows, in case the app closes.
+    private func changeDroppedByLogoutId(to id: String?, where test: (String?, String, String?) -> Bool) {
+        loadIfNeeded()
+        let isAnyStoredChanged = state.withLock { state -> Bool in
+            var changed = false
+            for index in state.stored.indices {
+                let entry = state.stored[index], markedBy = entry.droppedByLogoutId
+                guard markedBy != id, test(entry.owner, entry.event.idempotencyKey, markedBy) else { continue }
+                state.set(\.droppedByLogoutId, to: id, at: index, sizeChange: droppedByLogoutBytes(id) - droppedByLogoutBytes(markedBy))
+                changed = true
+            }
+            for (key, event) in state.beingFiltered where test(event.owner, key, event.droppedByLogoutId) {
+                state.beingFiltered[key]?.droppedByLogoutId = id
+            }
+            if changed { persist() }
+            return changed
+        }
+        if isAnyStoredChanged { Task { await self.writesDone() } }
+    }
+
+    /// Drops what the logouts `ids` were to drop, as the client making them is destroyed.
+    func clearDropped(byLogouts ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        state.withLock { state in
+            state.beingFiltered = state.beingFiltered.filter { !($0.value.droppedByLogoutId.map(ids.contains) ?? false) }
+        }
+        keep { !($0.droppedByLogoutId.map(ids.contains) ?? false) }
     }
 
     /// Events waiting on the device, whoever owns them.
@@ -262,26 +380,34 @@ final class EventQueue: @unchecked Sendable {
         }
     }
 
+    /// Forgets all of `owner`'s events, as they sign out.
+    func clearAll(ownedBy owner: String) {
+        state.withLock { state in state.beingFiltered = state.beingFiltered.filter { $0.value.owner != owner } }
+        clearOwned { stored, _ in stored == owner }
+    }
+
     /// The keys of the events waiting for a sign-in now, and of those that continued a
     /// signed-in user's visit.
     func waitingKeys() -> (all: Set<String>, onSignedInVisits: Set<String>) {
         loadIfNeeded()
         return state.withLock { state in
-            let waiting = state.stored.filter { $0.owner == nil }
-            return (
-                Set(waiting.map(\.event.idempotencyKey)),
-                Set(waiting.filter { $0.sessionOwner != nil }.map(\.event.idempotencyKey))
-            )
+            let waiting = state.stored.filter { $0.owner == nil }.map { ($0.event.idempotencyKey, $0.sessionOwner) }
+                + state.beingFiltered.filter { $0.value.owner == nil }.map { ($0.key, $0.value.sessionOwner) }
+            return (Set(waiting.map(\.0)), Set(waiting.filter { $0.1 != nil }.map(\.0)))
         }
     }
 
     /// Drops those of `keys` still waiting for a sign-in.
     func clearWaiting(_ keys: Set<String>) {
         guard !keys.isEmpty else { return }
+        state.withLock { state in
+            state.beingFiltered = state.beingFiltered.filter { $0.value.owner != nil || !keys.contains($0.key) }
+        }
         keep { $0.owner != nil || !keys.contains($0.event.idempotencyKey) }
     }
 
     func clearAll() {
+        state.withLock { $0.beingFiltered = [:] }
         keep(recording: { $0.clearedAllWhileUnreadable = true }) { _ in false }
     }
 
@@ -364,9 +490,10 @@ final class EventQueue: @unchecked Sendable {
     }
 
     /// The events `data` holds; unreadable entries are skipped rather than losing the whole
-    /// queue to them.
+    /// queue to them, and those a logout was dropping as the app closed are dropped.
     private static func decode(_ data: Data?) -> [StoredEvent] {
         (data.flatMap { try? JSONDecoder().decode([Lenient<StoredEvent>].self, from: $0) } ?? []).compactMap(\.value)
+            .filter { $0.droppedByLogoutId == nil }
     }
 }
 
@@ -382,9 +509,18 @@ private func fileBytes(_ bytes: Int, _ count: Int) -> Int {
 }
 
 /// What an owner adds to an entry's JSON: `"owner":"…",`, or nothing when there's none.
-private func ownerBytes(_ owner: String?) -> Int {
-    guard let owner, let encoded = try? JSONEncoder().encode(["owner": owner]) else { return 0 }
+private func ownerBytes(_ owner: String?) -> Int { memberBytes("owner", owner) }
+
+/// What a string member adds to an entry's JSON: `"name":"…",`, or nothing when it's nil.
+private func memberBytes(_ name: String, _ value: String?) -> Int {
+    guard let value, let encoded = try? JSONEncoder().encode([name: value]) else { return 0 }
     return encoded.count - 2 + 1
+}
+
+/// What ``StoredEvent/droppedByLogoutId`` adds to an entry's JSON: its ids are all of one
+/// length, and none needs escaping.
+private func droppedByLogoutBytes(_ id: String?) -> Int {
+    id.map { "\"droppedByLogoutId\":\"\($0)\",".utf8.count } ?? 0
 }
 
 /// An entry's size in the file, as UTF-8 JSON.

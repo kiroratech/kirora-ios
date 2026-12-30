@@ -95,8 +95,28 @@
   waits to send their last events. With nobody signed in, it also forgets the in-app
   messages and inbox the last user left saved on the device.
 
+- An inline message or banner that leaves the screen part way through, because another
+  screen covers it or its rules don't name the new one, goes on where it was when it comes
+  back in the same visit: its step and the answers so far are still there, and the time
+  before it closes by itself carries on. This is kept in memory only.
+- A message's trigger matches an event as your app tracked it, even if `beforeSend` changes
+  or drops it. Only what `beforeSend` returns is stored or sent.
+- For the React Native and Flutter SDKs, `track(_:properties:storedProperties:)` and
+  `trackScreenView(_:storedProperties:)` do the same for a `beforeSend` that runs in the
+  app's own language.
+
 ### Fixed
 
+- If the app closed while `logout()` was still waiting, the device could stay registered
+  for the signed-out user's notifications, and events that `logout()` was about to delete
+  could go to the next user. The SDK now finishes both at the next launch, even if the
+  device was still being registered.
+- An `identify()` replaced by a later one before its token arrived now ends without an
+  error, even if its token fetch fails.
+- While `beforeSend` was still running, an event could go to a later user or trigger their
+  in-app message. It no longer does.
+- If `identify()` was called for another user without a `logout()`, events tracked while it
+  fetched the token went to the first user. They now go to whoever it signs in.
 - If `logout()` ran while `identify()` was still waiting for a token that came too late,
   events tracked in between could go to the next user to sign in. They're now deleted.
 - If Kirora refused a user's token as they signed out, their events could go to the next

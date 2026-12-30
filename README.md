@@ -149,6 +149,8 @@ try await kirora.identify(token) // Uses a token you already have.
 
 **Call `identify()` at every launch while your app has a signed-in user.** Tokens are kept only in memory, so after a relaunch nobody is signed in to the SDK until you do; until then, events wait on the device.
 
+If you call `identify()` while a user is already signed in, events tracked before the call stay theirs. Events tracked while it fetches a token go to whoever that token signs in. If the fetch fails, those events wait for the next `identify()` that works, and the first user stays signed in.
+
 Events tracked before sign-in go to the next user who signs in. An event tracked while user A is signed in is only ever sent as A, never as B.
 
 With `fetchUserToken`, the SDK fetches a fresh token before the current one expires, when the app returns after it expired, and once on a `401`. A replacement token must name the same user. If the device's clock is wrong, the token's lifetime is counted from when it arrived.
@@ -205,7 +207,7 @@ let options = KiroraOptions(
 )
 ```
 
-It runs once per event, automatic ones included. Return `nil` (or throw) to drop it. Kirora refuses context fields it doesn't know, so don't add any.
+It runs once per event, automatic ones included. Return `nil` (or throw) to drop it. Kirora refuses context fields it doesn't know, so don't add any. In-app messages are triggered on the device by the event as you tracked it, even if `beforeSend` changes or drops it.
 
 ### Sessions and lifecycle events
 

@@ -127,7 +127,8 @@ final class Sessions: @unchecked Sendable {
 
     /// Records `owner`'s activity on the current visit. `started` is true if a new one began;
     /// `visitOwner` is whose visit it is: before sign-in, a user's whose visit it continues.
-    func touch(owner: String?) -> (sessionId: String, started: Bool, visitOwner: String?) {
+    /// `isClaimed` is true if a visit begun by nobody has just become `owner`'s.
+    func touch(owner: String?) -> (sessionId: String, started: Bool, visitOwner: String?, isClaimed: Bool) {
         state.withLock { state in
             var live = liveSessionId(&state)
             if live == nil, state.current != nil { state.ended += 1 }
@@ -136,9 +137,10 @@ final class Sessions: @unchecked Sendable {
                 state.ended += 1
             }
             let sessionId = live ?? newId()
+            let isClaimed = live != nil && owner != nil && state.current?.owner == nil
             let keptOwner = owner ?? (live == nil ? nil : state.current?.owner)
             record(sessionId, owner: keptOwner, &state, writeNow: live == nil || keptOwner != state.current?.owner)
-            return (sessionId, live == nil, keptOwner)
+            return (sessionId, live == nil, keptOwner, isClaimed)
         }
     }
 
@@ -234,33 +236,20 @@ final class Tracker: @unchecked Sendable {
         let properties: [String: JSONValue]
         let context: [String: JSONValue]
         let occurredAt: String
-        let owner: String?
-        let sessionOwner: String?
-        /// Its place in ``inFlight`` while `beforeSend` runs.
-        let id: Int
+        let idempotencyKey: String
     }
 
-    /// The events `beforeSend` is running for, outside the lock, by id, with their owners.
-    /// A clear under the lock (consent withdrawn, a logout) removes them here as it clears
-    /// the queue, and only those still here are queued once the hook returns.
-    private var inFlight: [Int: Flight] = [:]
-
-    /// An event `beforeSend` is running for: its owner, and whether, tracked before sign-in,
-    /// it continued a signed-in user's visit.
-    private struct Flight {
-        let owner: String?
-        let onSignedInVisit: Bool
-        /// The logout holding it, as it was waiting for a sign-in as that one began.
-        var heldBy: Int?
-    }
-    private var nextDraftId = 0
+    /// The events the latest sign-in adopted, by key, to give back if Kirora refuses its
+    /// token before ever accepting it. Only under `lock`.
+    private var adoption: (user: SignedInUser, keys: Set<String>)?
 
     /// For each logout still waiting, by number: the events that were waiting for a sign-in
     /// as it began, tracked since the logout before. Held for a sign-in already under way
     /// then (one that lands leaving), and never for a later one. Only under `lock`.
-    /// By key, each with whether it continued a signed-in user's visit; those still in
-    /// `beforeSend` are marked in ``inFlight``.
+    /// By key, each with whether it continued a signed-in user's visit.
     private var held: [Int: [String: Bool]] = [:]
+    /// The ids of the logouts not over yet. Only under `lock`.
+    private var logoutIds = Set<String>()
 
     init(
         identity: Identity,
@@ -289,13 +278,14 @@ final class Tracker: @unchecked Sendable {
     }
 
     /// Builds the event right away so its time is accurate, then queues it. Kirora decides
-    /// whether its name is acceptable.
-    func track(_ name: String, properties: [String: JSONValue]) {
-        exclusively {
+    /// whether its name is acceptable. `beforeHook` runs once it's built, or refused for want
+    /// of consent, before the app's `beforeSend`, which may take a while.
+    func track(_ name: String, properties: [String: JSONValue], beforeHook: () -> Void = {}) {
+        exclusively({
             guard consent.allowed else { return }
             let owner = identity.capturingSubject
             capture(name, properties, touchSession(owner), owner)
-        }
+        }, beforeHook: beforeHook)
     }
 
     /// Activity keeps the visit alive, or starts a new one with `Session Started`.
@@ -330,18 +320,22 @@ final class Tracker: @unchecked Sendable {
     /// event tracked as they sign in is either tracked as theirs or adopted, never left
     /// waiting for whoever signs in next. While a logout waits, one leaving (a sign-in under
     /// way as it began) takes only those it holds, and any other only the rest. Returns
-    /// the keys adopted, and whether `user` is leaving; nothing for one signed out already.
-    func adoptWaitingEvents(as user: SignedInUser) -> (keys: Set<String>, leaving: Bool) {
+    /// whether `user` is leaving, or signed out already.
+    func adoptWaitingEvents(as user: SignedInUser) -> Bool {
         withQueueLock {
-            guard identity.user === user else { return ([], true) }
+            guard identity.user === user else { return true }
             // Read under this lock, as a logout begins under it too.
             let leaving = identity.capturingUser !== user
             if leaving {
                 // The first logout after their identify() signs them out.
                 let theirs = held[user.logoutsBefore + 1] ?? [:]
-                return (queue.adopt(user.subject) { theirs[$0] != nil }, true)
+                adoption = (user, queue.adopt(user.subject, isLeaving: true) { theirs[$0] != nil })
+                return true
             }
-            return (queue.adopt(user.subject) { !isHeld($0) }, false)
+            adoption = (user, queue.adopt(user.subject) { !isHeld($0) })
+            // Signed in again during a logout of theirs.
+            queue.unmarkDropped(ownedBy: user.subject)
+            return false
         }
     }
 
@@ -362,7 +356,6 @@ final class Tracker: @unchecked Sendable {
             guard condition() else { return false }
             queue.clearAll()
             sessions.end()
-            inFlight = [:]
             return true
         }
     }
@@ -370,9 +363,13 @@ final class Tracker: @unchecked Sendable {
     /// Kirora never accepted `user`'s sign-in: the events it adopted wait for the next one
     /// again, unless they're signing out: then they stay theirs, and are forgotten with them.
     /// Under the lock a logout begins under, so none falls between the two.
-    func giveBack(_ keys: Set<String>, adoptedBy user: SignedInUser) {
+    func giveBackEvents(adoptedBy user: SignedInUser) {
+        guard !user.confirmed else { return }
         withQueueLock {
-            if !identity.isLeaving(user) { queue.release(keys, owner: user.subject) }
+            guard let adopted = adoption, adopted.user === user else { return }
+            adoption = nil
+            guard !identity.isLeaving(user) else { return }
+            queue.release(adopted.keys, owner: user.subject)
         }
     }
 
@@ -385,8 +382,14 @@ final class Tracker: @unchecked Sendable {
             let (keys, onSignedInVisits) = queue.waitingKeys()
             let logout = identity.beginLogout()
             held[logout.number] = Dictionary(uniqueKeysWithValues: keys.filter { !isHeld($0) }.map { ($0, onSignedInVisits.contains($0)) })
-            for (id, flight) in inFlight where flight.owner == nil && flight.heldBy == nil {
-                inFlight[id]?.heldBy = logout.number
+            logoutIds.insert(logout.id)
+            // What it drops is saved now, with the events: if the app closes meanwhile, the
+            // next launch drops them. Those an earlier logout holds included: what that one
+            // keeps passes to this one.
+            let leaving = logout.user?.subject
+            let dropped = logout.dropsAllWaitingEvents ? keys : onSignedInVisits
+            queue.markDropped(byLogout: logout.id) { owner, key in
+                owner == nil ? dropped.contains(key) : owner == leaving
             }
             if logout.isSignInUnderWay {
                 // The visit is, or was about to be, that sign-in's user's.
@@ -405,34 +408,47 @@ final class Tracker: @unchecked Sendable {
     /// as it began has adopted them, if it signed in. What was tracked since waits for the
     /// next user, as do those not forgotten.
     ///
-    /// With a user signed out, all of them: they were waiting as theirs. With nobody signed in
-    /// (`onlyOnSignedInVisits`), only those that continued a signed-in user's visit, made by an
-    /// app that restored its own session without identify(); a visitor who never signed in
-    /// keeps theirs, so a logout() on a screen before sign-up can't lose them. Without visits,
-    /// that can't be told, so none. Those kept pass to the next logout, if it has begun.
-    func releaseHeldEvents(of logout: Identity.Logout, forgettingOnlyOnSignedInVisits onlyOnSignedInVisits: Bool) {
+    /// With a user to sign out, all of them: they were waiting as theirs. With nobody
+    /// (`dropsAllWaitingEvents` is false), only those that continued a signed-in user's visit,
+    /// made by an app that restored its own session without identify(); a visitor who never
+    /// signed in keeps theirs, so a logout() on a screen before sign-up can't lose them.
+    /// Without visits, that can't be told, so none. Those kept pass to the next logout, if it
+    /// has begun.
+    func releaseHeldEvents(of logout: Identity.Logout) {
         withQueueLock {
             guard let events = held.removeValue(forKey: logout.number) else { return }
-            let forgotten = events.filter { !onlyOnSignedInVisits || $0.value }
+            let forgotten = events.filter { logout.dropsAllWaitingEvents || $0.value }
             queue.clearWaiting(Set(forgotten.keys))
-            let next = logout.number + 1
-            held[next]?.merge(events.filter { forgotten[$0.key] == nil }) { mine, _ in mine }
-            for (id, flight) in inFlight where flight.heldBy == logout.number {
-                if !onlyOnSignedInVisits || flight.onSignedInVisit {
-                    inFlight.removeValue(forKey: id)
-                } else {
-                    inFlight[id]?.heldBy = held[next] == nil ? nil : next
-                }
-            }
+            held[logout.number + 1]?.merge(events.filter { forgotten[$0.key] == nil }) { mine, _ in mine }
         }
     }
 
-    /// Forgets `owner`'s queued events, as they sign out, including one being built for
-    /// them right now.
-    func forgetEvents(ownedBy owner: String) {
+    /// `logout` is over: what's left of its user's events is theirs to send (they signed in
+    /// again meanwhile, or another sign-in was the one signed out).
+    func endLogout(_ logout: Identity.Logout) {
         withQueueLock {
-            queue.clearOwned { stored, _ in stored == owner }
-            inFlight = inFlight.filter { $0.value.owner != owner }
+            logoutIds.remove(logout.id)
+            queue.unmarkDropped(byLogout: logout.id)
+        }
+    }
+
+    /// The client is destroyed: what its logouts under way were to drop goes now, those still
+    /// in `beforeSend` included. Any other event waits for a later client.
+    func destroy() {
+        lock.lock()
+        defer { lock.unlock() }
+        queue.clearDropped(byLogouts: logoutIds)
+        logoutIds = []
+    }
+
+    /// Forgets `owner`'s queued events, as `logout` signs them out, including one being built
+    /// for them right now. False, and nothing forgotten, if the client was destroyed since:
+    /// what was to go went then, and what's there now may be a later client's.
+    func forgetEvents(ownedBy owner: String, as logout: Identity.Logout) -> Bool {
+        withQueueLock {
+            guard logoutIds.contains(logout.id) else { return false }
+            queue.clearAll(ownedBy: owner)
+            return true
         }
     }
 
@@ -447,46 +463,43 @@ final class Tracker: @unchecked Sendable {
 
     /// Runs `body` under the lock, then passes what it built through `beforeSend` and queues
     /// it.
-    private func exclusively(_ body: () -> Void) {
+    private func exclusively(_ body: () -> Void, beforeHook: () -> Void = {}) {
         // An app's beforeSend that tracks would otherwise call itself without end.
-        // Only a hook sets the flag: without one, no thread lookup.
-        guard beforeSend == nil || !inBeforeSendOnThisThread else {
-            log.error("Not tracked: called from beforeSend")
-            return
-        }
+        guard !isCalledFromBeforeSend() else { return }
         lock.lock()
         body()
         let built = drafts
         drafts = []
         lock.unlock()
+        beforeHook()
         guard !built.isEmpty else { return }
-        let redactedEvents = built.compactMap { draft in
-            redacted(draft.name, draft.properties, draft.context).map { (draft, $0.0, $0.1) }
+        let filteredEvents = built.map { draft in
+            (draft, redacted(draft.name, draft.properties, draft.context).map { properties, context in
+                QueuedEvent(
+                    idempotencyKey: draft.idempotencyKey, name: draft.name, properties: properties,
+                    occurredAt: draft.occurredAt, context: context
+                )
+            })
         }
         lock.lock()
         defer { lock.unlock() }
-        // Those a clear didn't take while the hook ran (consent withdrawn, their user signed out).
-        var live: [Int: Flight] = [:]
-        for draft in built { live[draft.id] = inFlight.removeValue(forKey: draft.id) }
         // The hook may have withdrawn consent.
-        guard consent.allowed else { return }
-        for (draft, properties, context) in redactedEvents {
-            guard let flight = live[draft.id] else { continue }
-            let event = QueuedEvent(
-                idempotencyKey: newId(), name: draft.name, properties: properties,
-                occurredAt: draft.occurredAt, context: context
-            )
-            // Held by a logout still waiting: it waits with the others it held, for the
-            // same end. Otherwise, from before sign-in with a sign-in since, that user adopts
-            // it, as they adopted what was queued already.
-            if let logout = flight.heldBy { held[logout]?[event.idempotencyKey] = flight.onSignedInVisit }
-            enqueue(event, owner: flight.heldBy != nil ? nil : draft.owner ?? identity.capturingSubject, sessionOwner: draft.sessionOwner)
+        let isAllowed = consent.allowed
+        // Without those a clear took while the hook ran (consent withdrawn, their user signed
+        // out).
+        for (draft, event) in filteredEvents {
+            if let waiting = queue.finishFiltering(draft.idempotencyKey, as: isAllowed ? event : nil) {
+                noteQueued(draft.name, waiting: waiting)
+            }
         }
     }
 
-    /// True on a thread running the app's `beforeSend`.
-    private var inBeforeSendOnThisThread: Bool {
-        Thread.current.threadDictionary[beforeSendThreadKey] != nil
+    /// True, and logged, on a thread running the app's `beforeSend`: nothing is tracked there.
+    func isCalledFromBeforeSend() -> Bool {
+        // Only a hook sets the flag: without one, no thread lookup.
+        guard beforeSend != nil, Thread.current.threadDictionary[beforeSendThreadKey] != nil else { return false }
+        log.error("Not tracked: called from beforeSend")
+        return true
     }
 
     /// The visit an event joins, if visits are on, starting one if needed. `borrowedFrom`:
@@ -496,7 +509,11 @@ final class Tracker: @unchecked Sendable {
 
     private func touchSession(_ owner: String?) -> Visit {
         guard trackSessions else { return (nil, nil) }
-        let (sessionId, started, visitOwner) = sessions.touch(owner: owner)
+        let (sessionId, started, visitOwner, isClaimed) = sessions.touch(owner: owner)
+        if isClaimed, let owner {
+            // Begun while an identify() that failed was waiting: its events may be another's.
+            queue.setSessionOwner(owner, ofWaitingIn: sessionId)
+        }
         // Mobile SDKs track `Session Started` without properties.
         if started { capture(sessionStartedEvent, [:], (sessionId, nil), owner) }
         return (sessionId, owner == nil ? visitOwner : nil)
@@ -509,22 +526,19 @@ final class Tracker: @unchecked Sendable {
         let occurredAt = isoTimestamp(now())
         // device.id will let Kirora link activity from before sign-in to the user later.
         let context = deviceInfo.eventContext(deviceId: deviceId.value(), sessionId: visit.id)
+        let key = newId()
         guard beforeSend == nil else {
-            nextDraftId += 1
-            inFlight[nextDraftId] = Flight(owner: owner, onSignedInVisit: visit.borrowedFrom != nil)
-            drafts.append(Draft(name: name, properties: properties, context: context, occurredAt: occurredAt, owner: owner, sessionOwner: visit.borrowedFrom, id: nextDraftId))
+            queue.beginFiltering(key, owner: owner, sessionId: visit.id, sessionOwner: visit.borrowedFrom)
+            drafts.append(Draft(name: name, properties: properties, context: context, occurredAt: occurredAt, idempotencyKey: key))
             return
         }
-        enqueue(QueuedEvent(
-            idempotencyKey: newId(), name: name, properties: properties,
-            occurredAt: occurredAt, context: context
-        ), owner: owner, sessionOwner: visit.borrowedFrom)
+        let event = QueuedEvent(idempotencyKey: key, name: name, properties: properties, occurredAt: occurredAt, context: context)
+        noteQueued(name, waiting: queue.add(event, owner: owner, sessionOwner: visit.borrowedFrom))
     }
 
-    /// Under `lock`.
-    private func enqueue(_ event: QueuedEvent, owner: String?, sessionOwner: String?) {
-        let waiting = queue.add(event, owner: owner, sessionOwner: sessionOwner)
-        log.debug("Queued \(event.name)")
+    /// `waiting`: how many its owner may send now.
+    private func noteQueued(_ name: String, waiting: Int) {
+        log.debug("Queued \(name)")
         onQueued(waiting)
     }
 

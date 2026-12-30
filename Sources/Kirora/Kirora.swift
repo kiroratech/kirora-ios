@@ -45,9 +45,6 @@ public final class Kirora: @unchecked Sendable {
     private let logoutWait: Double
     private let destroyedFlag = Locked(false)
     private let stopObservingTokens: @Sendable () -> Void
-    /// The events a sign-in adopted, given back if Kirora refuses its token before ever
-    /// accepting it.
-    private let adoption = Locked<(user: SignedInUser, keys: Set<String>)?>(nil)
     /// Logouts, one after another.
     private let logouts = InTurn()
     /// Push choices, one after another, so the last one made is the one Kirora keeps.
@@ -183,18 +180,11 @@ public final class Kirora: @unchecked Sendable {
         lifecycle = environment.lifecycle
         lifecycleEvents = LifecycleEvents(store: store, deviceInfo: environment.deviceInfo)
         // A sign-in Kirora never accepted gives back the events it adopted.
-        let tracker = self.tracker, adoption = self.adoption
+        let tracker = self.tracker
         api.onTokenRefused.withLock { hook in
             // Weak: the tracker leads back to `api`, which keeps this.
             hook = { [weak tracker] user in
-                guard !user.confirmed,
-                      let adopted = adoption.withLock({ current -> Set<String>? in
-                          guard current?.user === user else { return nil }
-                          defer { current = nil }
-                          return current?.keys
-                      })
-                else { return }
-                tracker?.giveBack(adopted, adoptedBy: user)
+                tracker?.giveBackEvents(adoptedBy: user)
             }
         }
 
@@ -275,6 +265,9 @@ public final class Kirora: @unchecked Sendable {
         // way signs in: it waits for the next user. An identify() made during the logout
         // comes after it, and stays.
         let logout = tracker.beginLogout()
+        // Saved before anything is waited for: if the app closes meanwhile, the next launch
+        // detaches the device.
+        push.markDetaching(for: logout)
         let inboxChanges = self.inboxChanges.latest
         // One at a time, each after the last, with its own deadline: a logout's wait for a
         // sign-in is its own.
@@ -284,6 +277,7 @@ public final class Kirora: @unchecked Sendable {
 
     private func finish(_ logout: Identity.Logout, after inboxChanges: Task<Void, Never>?, by deadline: Date) async {
         guard !destroyed else { return }
+        defer { tracker.endLogout(logout) }
         let identity = self.identity
         // Otherwise that sign-in's push registration could land after the detachment.
         let signInSettled = await finish(by: deadline) { _ = try? await logout.signIn?.value }
@@ -293,7 +287,7 @@ public final class Kirora: @unchecked Sendable {
         let signedIn = identity.leavingUser(in: logout)
         // Dropped once a sign-in under way has had its chance to adopt them. If it signed no
         // one in, they were still tracked as its user's, so never the next one's.
-        tracker.releaseHeldEvents(of: logout, forgettingOnlyOnSignedInVisits: signedIn == nil && !logout.isSignInUnderWay)
+        tracker.releaseHeldEvents(of: logout)
         // The inbox changes called before the logout are made while it's still their inbox.
         if let inboxChanges { _ = await finish(by: deadline) { await inboxChanges.value } }
         let inboxSends = await inApp?.inApp.inboxSends
@@ -327,13 +321,11 @@ public final class Kirora: @unchecked Sendable {
         // Anything left is this user's, so it never goes as the next one; but if they
         // signed in again meanwhile, it's theirs to send.
         let nowSignedIn = identity.user?.subject
-        if nowSignedIn != user.subject {
-            tracker.forgetEvents(ownedBy: user.subject)
+        if nowSignedIn != user.subject, tracker.forgetEvents(ownedBy: user.subject, as: logout) {
             appOpens.clear(owner: user.subject)
             forgetPushConsent(unlessOf: nowSignedIn)
         }
         if signedOut { tracker.endSession(ownedBy: user.subject) }
-        adoption.withLock { if $0?.user === user { $0 = nil } }
     }
 
     /// Runs `work` in a task of its own and waits for it until `deadline`; past it, the work
@@ -352,31 +344,52 @@ public final class Kirora: @unchecked Sendable {
     /// dictionaries of them. A `nil` member is left out; dates are sent as ISO 8601 strings,
     /// URLs and UUIDs as strings. An event holding anything else is dropped and logged.
     public func track(_ name: String, properties: [String: Any] = [:]) {
-        guard !destroyed else { return }
+        guard let converted = jsonProperties(properties, of: name) else { return }
+        recordEvent(name, converted, storing: converted)
+    }
+
+    /// `properties` as JSON, or nil, logged, if the event can't be tracked with them.
+    func jsonProperties(_ properties: [String: Any], of name: String) -> [String: JSONValue]? {
+        guard !destroyed else { return nil }
         guard !name.isEmpty else {
             log.error("Not tracked: an event needs a name")
-            return
+            return nil
         }
-        let converted: [String: JSONValue]
         do {
-            converted = try JSONValue.fromObject(properties)
+            return try JSONValue.fromObject(properties)
         } catch {
             // The kind of problem only: properties may hold what the app keeps private.
             log.error("\(name) not tracked: its properties hold \(error)")
-            return
+            return nil
         }
-        tracker.track(name, properties: converted)
-        inApp?.post(.event(name, converted))
+    }
+
+    /// In-app messages go by the event as the app recorded it, or not at all if `properties`
+    /// are nil (a wrapper's couldn't be read); `storedProperties` are what's kept and sent, or
+    /// nil for nothing (its `beforeSend` dropped the event).
+    func recordEvent(_ name: String, _ properties: [String: JSONValue]?, storing storedProperties: [String: JSONValue]?) {
+        // One tracked inside beforeSend triggers no message either.
+        guard !destroyed, !tracker.isCalledFromBeforeSend() else { return }
+        let trigger = {
+            if let properties { self.inApp?.post(.event(name, properties)) }
+        }
+        guard let storedProperties else { return trigger() }
+        // Before beforeSend runs: another user may be signed in by the time it returns.
+        tracker.track(name, properties: storedProperties, beforeHook: trigger)
     }
 
     /// Tracks `Screen Viewed` with the screen's name, as your app calls it: `Checkout`.
     /// Screens are never tracked automatically.
     public func trackScreenView(_ name: String) {
-        guard !destroyed else { return }
-        tracker.track(screenViewedEvent, properties: ["name": .string(name)])
+        recordScreenView(name, storing: ["name": .string(name)])
+    }
+
+    /// ``recordEvent(_:_:storing:)`` for `Screen Viewed`.
+    func recordScreenView(_ name: String, storing storedProperties: [String: JSONValue]?) {
+        guard !destroyed, !tracker.isCalledFromBeforeSend() else { return }
         // In-app messages go by the screen the app names (format 4.4 on mobile).
         inAppScene.setScreen(name)
-        inApp?.post(.event(screenViewedEvent, ["name": .string(name)]))
+        recordEvent(screenViewedEvent, ["name": .string(name)], storing: storedProperties)
     }
 
     /// The user's answer, for ``KiroraOptions/requireTrackingConsent``. Remembered on the
@@ -534,6 +547,8 @@ public final class Kirora: @unchecked Sendable {
     /// nothing; events still waiting stay on the device for the next client.
     public func destroy() {
         guard destroyedFlag.claimOnce() else { return }
+        // First, while the logouts under way are still known to it.
+        tracker.destroy()
         // Forgetting the user stops work already under way for them at its next step.
         identity.end()
         lifecycle.stop()
@@ -551,7 +566,6 @@ public final class Kirora: @unchecked Sendable {
 
     private var destroyed: Bool { destroyedFlag.current }
 
-
     /// Once signed in: send what waits, and register this device for push.
     private func onSignedIn() async throws {
         let user = identity.user
@@ -562,9 +576,7 @@ public final class Kirora: @unchecked Sendable {
         if let user {
             // A choice recorded for someone else isn't this user's.
             forgetPushConsent(unlessOf: user.subject)
-            let keys: Set<String>
-            (keys, leaving) = tracker.adoptWaitingEvents(as: user)
-            adoption.withLock { $0 = keys.isEmpty || user.confirmed ? nil : (user, keys) }
+            leaving = tracker.adoptWaitingEvents(as: user)
         }
         // Events left by earlier sign-ins with tokens naming no one: they'd otherwise wait for
         // good. Only once they're old, as another client may still be signed in to send them.

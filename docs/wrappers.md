@@ -201,6 +201,24 @@ forwarding, with the rules of "Redaction before storage". The SDK's automatic ev
 (`Session Started`, the `Application …` events) carry no app-supplied values and don't pass
 through it; the wrapper's README says so.
 
+Forward both the event as the app recorded it and what `beforeSend` returned:
+
+```swift
+kirora.track(name, properties: properties, storedProperties: redactedProperties)
+kirora.trackScreenView(name, storedProperties: redactedProperties)
+```
+
+- `properties` are the app's own. They only decide which in-app messages the event triggers,
+  on the device, and are never stored, sent or logged. This happens even when `beforeSend`
+  drops the event or the user has refused tracking.
+- `storedProperties` are what is stored and sent, if the user allows tracking. Pass nil when
+  `beforeSend` dropped the event. An empty dictionary is an event with no properties. If they
+  can't be read as JSON, the problem is logged and nothing is stored.
+- `trackScreenView` always sets the current in-app screen to `name`.
+- Without a `beforeSend`, pass the same properties twice.
+- If `properties` can't be read as JSON, the problem is logged and the event triggers no
+  message. `storedProperties` are still stored.
+
 ## A fallback in the wrapper's language
 
 A wrapper may carry its own implementation for where the native module isn't linked (Expo

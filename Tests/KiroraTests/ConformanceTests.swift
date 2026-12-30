@@ -258,16 +258,28 @@ struct BeforeSendTests {
 
     @Test func trackingFromInsideItIsRefused() async throws {
         let app = TestApp()
+        let presenter = FakePresenter()
+        app.inAppPresenter = presenter
         let client = Locked<Kirora?>(nil)
         let kirora = app.start(trackSessions: false, beforeSend: { event in
             client.current?.track("Recursive")
+            client.current?.trackScreenView("Recursive")
             return event
         })
         client.withLock { $0 = kirora }
+        app.lifecycle.fire(.launched)
         try await kirora.identify(userToken("u"))
+        let stream = try #require(await app.server.stream(0))
+        stream.send("connected", connectedEvent())
+        stream.send("delivery", inAppDelivery("m1", fields: ["trigger": .object(["event": .string("Recursive")])]))
+        #expect(await eventually { await kirora.inApp!.inApp.heldMessageIds == ["m1"] })
         kirora.track("Outer")
         await kirora.flush()
+        await settle()
         #expect(app.server.sentEventNames == ["Outer"])
+        // Nor does it trigger a message or change the screen.
+        #expect(presenter.shownIds.isEmpty)
+        #expect(app.inAppScene.screen == nil)
         client.withLock { $0 = nil }
     }
 
@@ -1273,6 +1285,153 @@ struct BeforeSendWindowTests {
         let sent = app.server.batches.filter { $0.eventNames.contains("Before sign-in") }
         #expect(sent.count == 1)
         #expect(sent.first.map { subjectOf($0.token ?? "") } == "A")
+    }
+
+    /// With A signed in throughout: the first to sign in adopts it, not the last.
+    @Test func anEventTrackedDuringAnIdentifyStaysWithTheUserItSignsIn() async throws {
+        let app = TestApp()
+        let hook = HeldBeforeSend()
+        let kirora = app.start(fetchUserToken: {
+            // Its token comes once the event is in the hook.
+            await hook.entered.wait(upTo: 5)
+            return userToken("B")
+        }, trackSessions: false, beforeSend: { hook.pass($0) })
+        try await kirora.identify(userToken("A"))
+        let signIn = kirora.startIdentify()
+        try await hook.track(kirora, "While B signs in") {
+            try await signIn.value
+            try await kirora.identify(userToken("C"))
+        }
+        await kirora.flush()
+        #expect(!app.server.sentEventNames.contains("While B signs in"))
+        try await kirora.identify(userToken("B"))
+        await kirora.flush()
+        #expect(app.server.eventNames(sentAs: "B") == ["While B signs in"])
+    }
+
+    /// Kirora refuses the user who adopted it while it's still in the hook.
+    @Test func anEventAdoptedInTheHookIsGivenBackToo() async throws {
+        let app = TestApp()
+        app.server.answer { subjectOf($0.token ?? "") == "A" ? FakeAnswer(status: 401, body: nil) : nil }
+        let hook = HeldBeforeSend()
+        let kirora = app.start(trackSessions: false, beforeSend: { hook.pass($0) })
+        // Something to send, so that A's token is tried.
+        kirora.track("Before sign-in")
+        try await hook.track(kirora, "In the hook") {
+            try await kirora.identify(userToken("A"))
+            await kirora.flush()
+            try await kirora.identify(userToken("B"))
+        }
+        await kirora.flush()
+        #expect(Set(app.server.eventNames(sentAs: "B")) == ["Before sign-in", "In the hook"])
+    }
+
+    /// The hook itself signs the user out, signs another in or starts another client: the
+    /// event is never the next user's.
+    @Test(arguments: ["logout", "identify", "restart"]) func whatTheHookDoesNeverMovesItsEvent(call: String) async throws {
+        let app = TestApp()
+        let client = Locked<Kirora?>(nil), hasHookRun = Locked(false)
+        let next = Locked<Task<Void, Error>?>(nil)
+        let kirora = app.start(trackSessions: false, beforeSend: { event in
+            guard event.name == "A's", hasHookRun.claimOnce() else { return event }
+            var current = client.current
+            if call == "logout" { _ = current?.startLogout() }
+            if call == "restart" { current = app.start(trackSessions: false) }
+            client.withLock { $0 = current }
+            next.withLock { $0 = current?.startIdentify(userToken("B")) }
+            return event
+        })
+        client.withLock { $0 = kirora }
+        try await kirora.identify(userToken("A"))
+        kirora.track("A's")
+        try await next.current?.value
+        let latest = try #require(client.current)
+        latest.track("B's")
+        await latest.flush()
+        #expect(app.server.eventNames(sentAs: "B") == ["B's"])
+        client.withLock { $0 = nil }
+    }
+
+    /// Nobody is signed in yet: the user who signs in while the hook runs gets the event, on
+    /// the same client or a new one, and never a later user.
+    @Test(arguments: [false, true]) func anEventInTheHookGoesToTheFirstToSignIn(onANewClient: Bool) async throws {
+        let app = TestApp()
+        let hook = HeldBeforeSend()
+        let first = app.start(trackSessions: false, beforeSend: { hook.pass($0) })
+        try await hook.track(first, "Before sign-in") {
+            let latest = onANewClient ? app.start(trackSessions: false) : first
+            try await latest.identify(userToken("B"))
+            try await latest.identify(userToken("C"))
+        }
+        let latest = try #require(app.kirora.current)
+        try await latest.identify(userToken("B"))
+        await latest.flush()
+        #expect(app.server.eventNames(sentAs: "B") == ["Before sign-in"])
+        #expect(app.server.eventNames(sentAs: "C").isEmpty)
+    }
+
+    /// After a relaunch nobody is signed in, but the event continues A's visit: a logout made
+    /// in the hook drops it.
+    @Test func aLogoutInTheHookDropsAnEventOnASignedInVisit() async throws {
+        let app = TestApp()
+        try await app.start().identify(userToken("A"))
+        app.kirora.current?.track("A's")
+        let client = Locked<Kirora?>(nil), hasHookRun = Locked(false)
+        let logout = Locked<Task<Void, Never>?>(nil)
+        let kirora = app.start(beforeSend: { event in
+            if event.name == "In the hook", hasHookRun.claimOnce() { logout.withLock { $0 = client.current?.startLogout() } }
+            return event
+        })
+        client.withLock { $0 = kirora }
+        kirora.track("In the hook")
+        await logout.current?.value
+        try await kirora.identify(userToken("B"))
+        await kirora.flush()
+        #expect(hasHookRun.current)
+        #expect(!app.server.sentEventNames.contains("In the hook"))
+        client.withLock { $0 = nil }
+    }
+
+    /// Refused in the hook, the event isn't stored, even if tracking is allowed again there.
+    @Test func aRefusalInTheHookDropsItsEvent() async throws {
+        let app = TestApp()
+        let client = Locked<Kirora?>(nil)
+        let kirora = app.start(trackSessions: false, beforeSend: { event in
+            if event.name == "In the hook" {
+                client.current?.setTrackingConsent(false)
+                client.current?.setTrackingConsent(true)
+            }
+            return event
+        })
+        client.withLock { $0 = kirora }
+        kirora.track("In the hook")
+        kirora.track("After")
+        try await kirora.identify(userToken("A"))
+        await kirora.flush()
+        #expect(app.server.sentEventNames == ["After"])
+        client.withLock { $0 = nil }
+    }
+
+    /// A slow hook never lets one user's event trigger the next one's message.
+    @Test func anEventTriggersOnlyMessagesHeldAsItWasTracked() async throws {
+        let app = TestApp()
+        let presenter = FakePresenter()
+        app.inAppPresenter = presenter
+        let hook = HeldBeforeSend()
+        let kirora = app.start(trackSessions: false, beforeSend: { hook.pass($0) })
+        app.lifecycle.fire(.launched)
+        try await kirora.identify(userToken("A"))
+        _ = try #require(await app.server.stream(0))
+        try await hook.track(kirora, "Order Completed") {
+            await kirora.logout()
+            try await kirora.identify(userToken("B"))
+            let stream = try #require(await app.server.stream(1))
+            stream.send("connected", connectedEvent())
+            stream.send("delivery", inAppDelivery("b", fields: ["trigger": .object(["event": .string("Order Completed")])]))
+            #expect(await eventually { await kirora.inApp!.inApp.heldMessageIds == ["b"] })
+        }
+        await settle()
+        #expect(presenter.shownIds.isEmpty)
     }
 
     @Test func anEventBuiltBeforeConsentWasWithdrawnAndGivenAgainIsForgotten() async throws {

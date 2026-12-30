@@ -8,7 +8,8 @@ import Foundation
 /// with two differences the wrapper handles itself:
 ///
 /// - `beforeSend` runs in the wrapper's language, on the events the app tracks, before they
-///   are forwarded here. The SDK's automatic events (`Session Started`, the `Application …`
+///   are forwarded here, with what it returned beside the event as the app recorded it
+///   (``Kirora/track(_:properties:storedProperties:)``). The SDK's automatic events (`Session Started`, the `Application …`
 ///   events) carry no app-supplied values and don't pass through it.
 /// - `fetchUserToken` is answered across the bridge: use ``TokenRequests``.
 @_spi(Wrapper)
@@ -337,13 +338,33 @@ struct UncheckedSendable<Value>: @unchecked Sendable {
 extension Kirora {
     /// ``identify(_:)`` for a wrapper, whose calls arrive one after the other without waiting.
     /// It takes its place before this returns: a ``startLogout()`` made next signs this user
-    /// out, and what's tracked meanwhile waits for them. (With another user still signed in, and
-    /// no logout between, it's that user's until this one is signed in.) It signs in once the
+    /// out, and what's tracked meanwhile waits for them, even with another user still signed in
+    /// and no logout between. It signs in once the
     /// logouts called before it have finished, so their user's events still go as theirs.
     ///
     /// The task ends, or fails, as ``identify(_:)`` does.
     public func startIdentify(_ userToken: String? = nil) -> Task<Void, Error> {
         startIdentify(userToken, after: logoutsUnderWay)
+    }
+
+    /// ``track(_:properties:)`` for a wrapper, which runs the app's `beforeSend` itself. It
+    /// takes its place among the calls before this returns, as ``track(_:properties:)`` does.
+    ///
+    /// - Parameters:
+    ///   - properties: The event as the app recorded it, for in-app messages' triggers only:
+    ///     never stored, sent or logged. If they can't be read as JSON, the event triggers
+    ///     nothing, and `storedProperties` are stored all the same.
+    ///   - storedProperties: What to store and send, as `beforeSend` left it; nil if it
+    ///     dropped the event. Tracking consent applies to these alone.
+    public func track(_ name: String, properties: [String: Any], storedProperties: [String: Any]?) {
+        let recorded = jsonProperties(properties, of: name)
+        recordEvent(name, recorded, storing: storedProperties.flatMap { jsonProperties($0, of: name) })
+    }
+
+    /// ``trackScreenView(_:)`` for a wrapper, as ``track(_:properties:storedProperties:)``.
+    /// In-app messages go by `name`, whatever `storedProperties` hold.
+    public func trackScreenView(_ name: String, storedProperties: [String: Any]?) {
+        recordScreenView(name, storing: storedProperties.flatMap { jsonProperties($0, of: screenViewedEvent) })
     }
 
     /// ``logout()`` for a wrapper. It takes its place before this returns: nothing tracked

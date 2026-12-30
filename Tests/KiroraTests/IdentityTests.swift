@@ -445,6 +445,169 @@ struct IdentityTests {
         }
     }
 
+    /// With no logout between: what's tracked while the token is fetched is whoever's it is.
+    @Test(arguments: ["A", "B"]) func whatIsTrackedDuringASecondIdentifyIsWhoeverItSignsIn(next: String) async throws {
+        let app = TestApp()
+        let kirora = app.start(fetchUserToken: tokensInTurn([next], delay: 0.1), trackSessions: false)
+        try await kirora.identify(userToken("A"))
+        kirora.track("Before")
+        let signIn = kirora.startIdentify()
+        kirora.track("During")
+        try await signIn.value
+        kirora.track("After")
+        await kirora.flush()
+        #expect(app.server.eventNames(sentAs: "B") == (next == "B" ? ["During", "After"] : []))
+        // A's own may have waited for them to sign in again.
+        try await kirora.identify(userToken("A"))
+        await kirora.flush()
+        #expect(app.server.eventNames(sentAs: "A") == (next == "A" ? ["Before", "During", "After"] : ["Before"]))
+    }
+
+    /// The token is there, and A's: nothing waits.
+    @Test func whatIsTrackedAsTheSameUserSignsInAgainIsTheirs() async throws {
+        let app = TestApp()
+        let kirora = app.start(trackSessions: false)
+        try await kirora.identify(userToken("A"))
+        let signIn = kirora.startIdentify(userToken("A"))
+        #expect(kirora.identity.capturingSubject == "A")
+        try await signIn.value
+    }
+
+    /// A second identify() that fails leaves A signed in, but what was tracked meanwhile may
+    /// be someone else's: it waits for the next that works, and a logout drops it.
+    @Test(arguments: [false, true]) func whatIsTrackedDuringAFailedIdentifyWaits(signsOut: Bool) async throws {
+        let app = TestApp()
+        let hook = BeforeSendWindowTests.HeldBeforeSend()
+        let kirora = app.start(fetchUserToken: {
+            await hook.entered.wait(upTo: 5)
+            throw TokenServerDown()
+        }, trackSessions: false, beforeSend: { hook.pass($0) })
+        try await kirora.identify(userToken("A"))
+        let signIn = kirora.startIdentify()
+        kirora.track("During")
+        // Still in the hook as the sign-in fails.
+        try await hook.track(kirora, "Slow") {
+            await #expect(throws: UserTokenError.self) { try await signIn.value }
+        }
+        kirora.track("After")
+        await kirora.flush()
+        #expect(app.server.sentEventNames == ["After"])
+        #expect(app.server.eventNames(sentAs: "A") == ["After"])
+        if signsOut { await kirora.logout() }
+        try await kirora.identify(userToken("B"))
+        await kirora.flush()
+        #expect(app.server.eventNames(sentAs: "B") == (signsOut ? [] : ["During", "Slow"]))
+    }
+
+    /// The events the next launch would read; nil if none were ever saved.
+    private func relaunchedQueue(_ app: TestApp) -> EventQueue? {
+        let files = try? FileManager.default.contentsOfDirectory(at: app.directory, includingPropertiesForKeys: nil)
+        return files?.first { $0.lastPathComponent.hasPrefix("events-") }.map { url in
+            EventQueue(file: PersistentFile(url: url, onError: { _ in }))
+        }
+    }
+
+    /// The app closes while a logout still waits, here for a sign-in that never comes: what
+    /// it was to drop is gone at the next launch, and what was tracked since is kept.
+    @Test func whatALogoutDropsIsGoneThoughTheAppClosedFirst() async throws {
+        let app = TestApp()
+        app.server.answer { $0.path == "/client/v1/events/batch" ? .networkError : nil }
+        let kirora = app.start(fetchUserToken: {
+            await sleep(seconds: 30)
+            return nil
+        }, trackSessions: false)
+        try await kirora.identify(userToken("A"))
+        kirora.track("A's")
+        _ = kirora.startIdentify()
+        kirora.track("Waiting")
+        _ = kirora.startLogout()
+        kirora.track("Since")
+        // Called twice: the user is already being signed out, so nothing more is dropped.
+        _ = kirora.startLogout()
+        #expect(await eventually { relaunchedQueue(app)?.count == 1 })
+        let queue = try #require(relaunchedQueue(app))
+        _ = queue.adopt("B")
+        #expect(queue.oldest(10, owner: "B").map(\.name) == ["Since"])
+    }
+
+    /// One logout's mark on an event is never undone, or acted on, by another's.
+    @Test func eachLogoutDropsOnlyWhatItMarked() {
+        let app = TestApp()
+        let url = app.directory.appendingPathComponent("events.json")
+        let file = PersistentFile(url: url, onError: { _ in })
+        let queue = EventQueue(file: file)
+        func savedCount() -> Int {
+            file.waitForWrites()
+            return EventQueue(file: PersistentFile(url: url, onError: { _ in })).count
+        }
+        queue.add(queuedEvent("A's"), owner: "A")
+        queue.markDropped(byLogout: "1") { owner, _ in owner == "A" }
+        // A signed in again and out again: the first logout's end leaves the second's mark.
+        queue.markDropped(byLogout: "2") { owner, _ in owner == "A" }
+        queue.unmarkDropped(byLogout: "1")
+        #expect(savedCount() == 0)
+        // Another client, destroyed, had only the first.
+        queue.clearDropped(byLogouts: ["1"])
+        #expect(queue.oldest(10, owner: "A").count == 1)
+        queue.unmarkDropped(byLogout: "2")
+        #expect(savedCount() == 1)
+    }
+
+    /// An event the first of two logouts keeps, but the second drops: gone at the next launch
+    /// though the app closed before either was over.
+    @Test func whatALaterLogoutDropsIsGoneThoughTheAppClosedFirst() async throws {
+        let app = TestApp()
+        let hook = BeforeSendWindowTests.HeldBeforeSend()
+        let kirora = app.start(fetchUserToken: {
+            await hook.entered.wait(upTo: 30)
+            return nil
+        }, trackSessions: false)
+        kirora.track("A visitor's")
+        _ = kirora.startLogout()
+        _ = kirora.startIdentify()
+        _ = kirora.startLogout()
+        #expect(await eventually { relaunchedQueue(app)?.count == 0 })
+        hook.entered.open()
+    }
+
+    /// A signs in again while logging out: their events are theirs again, not dropped later.
+    @Test func aUserWhoSignsInAgainDuringALogoutKeepsTheirEvents() async throws {
+        let app = TestApp()
+        app.logoutWait = 0.3
+        app.server.answer { $0.path == "/client/v1/events/batch" ? .networkError : nil }
+        let kirora = app.start(trackSessions: false)
+        try await kirora.identify(userToken("A"))
+        kirora.track("A's")
+        let logout = kirora.startLogout()
+        try await kirora.identify(userToken("A"))
+        await logout.value
+        app.server.answer { _ in nil }
+        #expect(await eventually { app.server.eventNames(sentAs: "A").contains("A's") })
+    }
+
+    /// The client is replaced during a logout, and A is back: neither what they tracked before,
+    /// if they were back by then, nor what they track on the new client is dropped.
+    @Test(arguments: [false, true]) func aReplacedClientsLogoutLeavesTheUserWhoIsBack(backBefore: Bool) async throws {
+        let app = TestApp()
+        app.logoutWait = 0.5
+        app.server.answer { $0.path == "/client/v1/events/batch" ? .networkError : nil }
+        let first = app.start(trackSessions: false)
+        try await first.identify(userToken("A"))
+        first.track("Before")
+        let logout = first.startLogout()
+        if backBefore { try await first.identify(userToken("A")) }
+        let next = app.start(trackSessions: false)
+        try await next.identify(userToken("A"))
+        next.track("After")
+        await logout.value
+        app.server.answer { _ in nil }
+        let failed = app.server.batches.count
+        await next.flush()
+        #expect(await eventually {
+            Set(app.server.batches.dropFirst(failed).flatMap(\.eventNames)) == (backBefore ? ["Before", "After"] : ["After"])
+        })
+    }
+
     /// A push choice is the user's it was made for, whoever signs in next.
     @Test(arguments: [0, 0.05]) func aPushChoiceIsNeverTheNextUsers(tokenDelay: Double) async throws {
         let app = TestApp()
@@ -588,12 +751,15 @@ struct IdentityTests {
         #expect(app.server.eventNames(sentAs: "A") == ["Visitor"])
     }
 
-    @Test func theLatestIdentifyWins() async throws {
+    /// One replaced before its token came signs no one in, and ends without an error, even if
+    /// its fetch fails.
+    @Test(arguments: [false, true]) func theLatestIdentifyWins(fetchFails: Bool) async throws {
         let app = TestApp()
         let asked = Locked(false)
         let kirora = app.start(fetchUserToken: {
             asked.withLock { $0 = true }
             try await Task.sleep(nanoseconds: 200_000_000)
+            if fetchFails { throw TokenServerDown() }
             return userToken("slow")
         })
         let slow = Task { try await kirora.identify() }
