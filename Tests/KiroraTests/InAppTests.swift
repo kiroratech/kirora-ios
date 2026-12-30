@@ -2053,16 +2053,17 @@ struct InAppShowingTests {
     }
 
     @Test func aRefusedDeleteComesBackThoughTheStreamSpokeOfItMeanwhile() async throws {
+        let canRefuse = Locked(false)
         let (app, kirora, stream) = try await withInbox { request in
-            request.method == "DELETE" ? FakeAnswer(status: 500, body: nil, delay: 0.3) : nil
+            request.method == "DELETE" ? FakeAnswer(status: 500, body: nil, canAnswer: { canRefuse.current }) : nil
         }
-        defer { withExtendedLifetime(app) {} }
         async let deleted: Void = kirora.deleteInboxMessage("a")
-        await settle(0.05)
+        let wasAsked = await eventually { !app.server.requests("DELETE", "/client/v1/inbox/a").isEmpty }
         // Read on another device: still gone here while Kirora is asked.
         stream.send("inboxState", .object(["messageIds": .array([.string("a")]), "read": .bool(true), "unreadCount": .int(0)]))
         await settle(0.05)
-        #expect(kirora.getInboxMessages().isEmpty)
+        #expect(wasAsked && kirora.getInboxMessages().isEmpty)
+        canRefuse.withLock { $0 = true }
         _ = try? await deleted
         #expect(await eventually { kirora.getInboxMessages().first?.read == true })
     }

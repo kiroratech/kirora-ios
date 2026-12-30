@@ -43,6 +43,8 @@ struct FakeAnswer: Sendable {
     var offline = false
     /// Answers after this many seconds, as a slow network would.
     var delay: Double = 0
+    /// Answers a request (not a stream) only once this is true, however slow the machine.
+    var canAnswer: @Sendable () -> Bool = { true }
     /// A stream's body is cut off before it ends.
     var cutOff = false
 
@@ -149,6 +151,7 @@ final class FakeKirora: HTTPTransport, StreamTransport, @unchecked Sendable {
         let (sent, scripted) = record(request)
         let answer = scripted ?? Self.defaultAnswer(sent)
         if answer.delay > 0 { try await Task.sleep(nanoseconds: UInt64(answer.delay * 1_000_000_000)) }
+        while !answer.canAnswer() { try await Task.sleep(nanoseconds: 5_000_000) }
         completed.withLock { $0.append(sent) }
         if answer.offline { throw URLError(.notConnectedToInternet) }
         let data = try answer.body.map { try JSONEncoder().encode($0) } ?? Data()
