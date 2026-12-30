@@ -432,8 +432,20 @@ public struct KiroraPlacement: UIViewRepresentable {
 public struct KiroraInboxButton: UIViewRepresentable {
     public init() {}
 
-    public func makeUIView(context: Context) -> KiroraInboxButtonView { KiroraInboxButtonView() }
+    public func makeUIView(context: Context) -> KiroraInboxButtonView {
+        let view = KiroraInboxButtonView()
+        // Before iOS 16, what keeps SwiftUI from stretching it.
+        for axis in [NSLayoutConstraint.Axis.horizontal, .vertical] { view.setContentHuggingPriority(.required, for: axis) }
+        return view
+    }
+
     public func updateUIView(_ view: KiroraInboxButtonView, context: Context) {}
+
+    /// Its own size, whatever SwiftUI offers: a toolbar may offer the whole bar.
+    @available(iOS 16.0, macCatalyst 16.0, *)
+    public func sizeThatFits(_ proposal: ProposedViewSize, uiView: KiroraInboxButtonView, context: Context) -> CGSize? {
+        uiView.intrinsicContentSize
+    }
 }
 
 extension View {
