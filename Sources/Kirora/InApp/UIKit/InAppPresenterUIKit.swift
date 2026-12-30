@@ -396,13 +396,15 @@ final class InAppMessageController: NSObject, InAppDrawing {
         // A slide moves a whole width, the old step out as the new one comes in.
         let width = content.bounds.width
         let shift: CGFloat = motion == .slide ? (back ? -width : width) * (message.rightToLeft ? -1 : 1) : 0
-        stepView?.alpha = motion == .slide ? 1 : 0
+        // The root's own opacity, which the step ends at.
+        let opacity = stepView?.alpha ?? 1
+        stepView?.alpha = motion == .slide ? opacity : 0
         stepView?.transform = CGAffineTransform(translationX: shift, y: 0)
         frame.clipsSteps(true)
         Transition.run(Transition.step, Transition.stepCurve, {
             old.alpha = motion == .slide ? 1 : 0
             old.transform = CGAffineTransform(translationX: -shift, y: 0)
-            self.stepView?.alpha = 1
+            self.stepView?.alpha = opacity
             self.stepView?.transform = .identity
         }, completion: {
             old.removeFromSuperview()

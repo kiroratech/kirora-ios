@@ -224,6 +224,9 @@ class InAppBoxView: UIView {
             self.dashes = dashes
             layer.borderWidth = 0
         } else {
+            // The step before this one had them.
+            dashes?.removeFromSuperlayer()
+            dashes = nil
             layer.borderWidth = width
         }
         ownBorderWidth = effects.dashed ? 0 : width
