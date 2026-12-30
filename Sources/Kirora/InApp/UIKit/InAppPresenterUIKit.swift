@@ -195,7 +195,9 @@ final class InAppMessageController: NSObject, InAppDrawing {
         frame.onContentResize = { [weak self] in self?.placement?.messageResized() }
         // Swiped away, up or down, when the banner may be closed.
         if mode == .banner, message.display.closable {
-            card.addGestureRecognizer(BannerSwipe(target: self, action: #selector(swiped(_:))))
+            let swipe = BannerSwipe(target: self, action: #selector(swiped(_:)))
+            swipe.canStart = { [weak self] in self?.display.isOpening == false }
+            card.addGestureRecognizer(swipe)
         }
         card.addGestureRecognizer(HoldRecognizer { [weak self] inside in self?.hold(.touch, inside) })
 
@@ -608,6 +610,17 @@ private final class HoldRecognizer: UIGestureRecognizer, UIGestureRecognizerDele
 /// A banner's swipe away. A drag in something inside it that scrolls, such as a carousel,
 /// scrolls it: the swipe waits for that scroll to fail first.
 final class BannerSwipe: UIPanGestureRecognizer {
+    /// Asked as a finger lands: one that lands as the banner opens never swipes it.
+    var canStart: () -> Bool = { true }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        guard canStart() else {
+            state = .failed
+            return
+        }
+        super.touchesBegan(touches, with: event)
+    }
+
     override func shouldRequireFailure(of other: UIGestureRecognizer) -> Bool {
         guard let scroll = other.view as? UIScrollView, other === scroll.panGestureRecognizer, scroll.isScrollEnabled,
               let view, scroll.isDescendant(of: view) else { return false }

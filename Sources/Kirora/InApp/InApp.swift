@@ -212,8 +212,8 @@ actor InApp {
     /// 15.2): displayed once a visit. Saved with its session, so a relaunch within the
     /// session shows none of them again.
     private var visit = Visit()
-    /// Where a message with steps was left in this visit (correction 17): it goes on from
-    /// there in the same visit, and from its first step in the next.
+    /// Where a message was left in this visit (corrections 17 and 22): it goes on from there
+    /// in the same visit, and from its first step in the next.
     private var resumes: [String: InAppResume] = [:]
     /// Tells each message being drawn or on screen that it's to go.
     private var removals: [String: Locked<InAppPresentation?>] = [:]
@@ -755,8 +755,8 @@ actor InApp {
         return true
     }
 
-    /// A newer revision may have lost the steps where the contact left it: it starts again
-    /// from its first.
+    /// A newer revision may have lost the steps where the contact left it, and never carries
+    /// on a paused display: it starts again from its first.
     private func dropStaleResume(_ messageId: String) {
         guard let resume = resumes[messageId], let message = held[messageId]?.message else { return }
         if !resume.fits(message) { resumes.removeValue(forKey: messageId) }
@@ -978,6 +978,12 @@ actor InApp {
         }
         guard let entry = held[messageId], let user, let streamId else { return }
         let delivery = entry.delivery
+        // The same display coming back was confirmed already (correction 22), in this visit.
+        _ = currentVisit()
+        if resumes[messageId]?.pausedDisplay != nil {
+            await draw(delivery, session: session, user: user)
+            return
+        }
         let answer: JSONValue?
         do {
             deps.log.debug("Confirming in-app message \(messageId)")
@@ -1088,7 +1094,7 @@ actor InApp {
             resume: resumes[messageId],
             keep: { [weak self] resume in
                 kept.withLock { $0 = resume }
-                Task { await self?.keep(messageId, kept, session: session) }
+                Task { await self?.keep(messageId, kept, session: session, visitNumber: visit.number) }
             },
             expiresAt: shown.expiresAt.addingTimeInterval(-(serverClockOffset ?? 0)),
             scene: deps.scene,
@@ -1104,7 +1110,7 @@ actor InApp {
         let outcome = await deps.presenter.present(message, showing)
         if removals[messageId] === showing.removed { removals[messageId] = nil }
         // Before its place is free: a tour that just ended for the visit isn't picked again.
-        keep(messageId, kept, session: session)
+        keep(messageId, kept, session: session, visitNumber: visit.number)
         guard session == sessionGeneration else { return }
         switch outcome {
         case .closed:
@@ -1115,6 +1121,8 @@ actor InApp {
             held[messageId]?.backoff.succeeded()
             save()
             // Where it was left stays, so one with screens of its own comes back on that step.
+            // A paused display ended here: it comes back as a new one.
+            if resumes[messageId]?.pausedDisplay != nil { resumes.removeValue(forKey: messageId) }
         case .putBack:
             held[messageId]?.backoff.succeeded()
             // Put back at once: the view it goes in is known but can't take it yet.
@@ -1136,12 +1144,13 @@ actor InApp {
     }
 
     /// Keeps the latest place in `kept`, unless that's done already.
-    private func keep(_ messageId: String, _ kept: Locked<InAppResume?>, session: Int) {
+    private func keep(_ messageId: String, _ kept: Locked<InAppResume?>, session: Int, visitNumber: Int) {
         // A place for an older revision, kept after a newer one came, is no place for it.
         guard session == sessionGeneration, let resume = kept.take(),
               let message = held[messageId]?.message, resume.fits(message)
         else { return }
-        _ = currentVisit()
+        // Nor does a display go on in another visit than the one it began in.
+        guard currentVisit().number == visitNumber || resume.pausedDisplay == nil else { return }
         resumes[messageId] = resume
         saveClocks()
         noteWantedElements()
@@ -1588,10 +1597,12 @@ actor InApp {
             saved.snoozed = snoozed.isEmpty ? nil : snoozed.mapValues(\.timeIntervalSince1970)
             if let sessionId = visit.sessionId {
                 let now = uptime()
+                // Answers of a message with no screens of its own stay off the device.
+                let savedResumes = resumes.filter { $0.value.pausedDisplay == nil }
                 saved.visit = .init(
                     sessionId: sessionId, displayed: visit.displayed.sorted(),
                     clocks: held.mapValues { $0.progress.clock.saved(now: now) },
-                    resumes: resumes.isEmpty ? nil : resumes
+                    resumes: savedResumes.isEmpty ? nil : savedResumes
                 )
             }
         }

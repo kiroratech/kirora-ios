@@ -133,6 +133,19 @@ extension [NSAttributedString.Key: Any] {
     }
 }
 
+extension NSAttributedString {
+    /// Half of the height its line height adds to a line, to a whole pixel. UIKit adds it all
+    /// above the letters, so words moved up by this much sit in the middle of their line, as
+    /// on the web.
+    func halfAddedLineHeight(displayScale: CGFloat) -> CGFloat {
+        guard length > 0, let font = attribute(.font, at: 0, effectiveRange: nil) as? UIFont,
+              let paragraph = attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle, paragraph.lineHeightMultiple > 0 else { return 0 }
+        let half = font.lineHeight * (paragraph.lineHeightMultiple - 1) / 2
+        let scale = max(displayScale, 1)
+        return (half * scale).rounded() / scale
+    }
+}
+
 extension UIColor {
     convenience init(_ rgba: RGBA) {
         self.init(red: CGFloat(rgba.red), green: CGFloat(rgba.green), blue: CGFloat(rgba.blue), alpha: CGFloat(rgba.alpha))

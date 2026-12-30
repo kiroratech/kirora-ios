@@ -30,7 +30,7 @@ struct InAppShowing: Sendable {
     /// Already reported displayed this visit: a banner or inline message (format 15.2).
     let displayedBefore: Bool
     let noteDisplayed: @Sendable () -> Void
-    /// Where a message of steps on their own screens was left.
+    /// Where the message was left, to go on from.
     let resume: InAppResume?
     let keep: @Sendable (InAppResume) -> Void
     /// When it expires, by this device's clock.

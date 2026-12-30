@@ -724,6 +724,96 @@ struct InAppDisplayTests {
         #expect(harness.kept.last?.entries == ["name": .text("Ada")])
     }
 
+    /// One that left the screen part way through goes on as the same display (correction 22).
+    @Test(arguments: ["inline", "banner"]) func aMessageThatLeftPartWayThroughGoesOnAsTheSameDisplay(mode: String) throws {
+        func raw(revision: Int = 1) -> JSONValue {
+            inAppDelivery("m1", revision: revision, mode: mode, fields: ["steps": .array([
+                step("s1", column([
+                    component("textField", ["questionId": .string("name"), "label": .string("Name"), "inputType": .string("text")]),
+                    button("next", [action("goToStep", ["stepId": .string("s2")])]),
+                ])),
+                step("s2", column([button("send", [action("submit"), action("dismiss")])])),
+            ])])
+        }
+        let first = try DisplayHarness(raw())
+        first.display.entered("name", .text("Ada"))
+        first.display.activate("next", [.goToStep(stepId: "s2", branches: [])])
+        first.display.remove(.putBack)
+        let place = try #require(first.kept.last)
+        // Shown before in the visit: nothing is reported twice, and the answers so far stay.
+        let back = try DisplayHarness(raw(), resume: place, displayedBefore: true)
+        #expect(back.display.stepId == "s2")
+        #expect(back.reports.isEmpty)
+        back.display.activate("send", [.submit, .dismiss])
+        #expect(back.types == [.clicked, .completed, .dismissed])
+        #expect(back.reports.allSatisfy { $0.displayId == first.reports[0].displayId })
+        #expect(back.reports[1].answers == ["name": .string("Ada")])
+        // A changed message starts again.
+        let revised = try DisplayHarness(raw(revision: 2), resume: place, displayedBefore: true)
+        #expect(revised.display.stepId == "s1")
+        #expect(!revised.display.entered)
+    }
+
+    /// The time before it closes by itself goes on from where it stopped, each time it comes
+    /// back; one with nothing entered on its first step keeps nothing, so starts in full.
+    @Test func theTimeAMessageClosesInGoesOnWhenItComesBack() throws {
+        let raw = inAppDelivery("m1", mode: "banner", display: [
+            "autoDismiss": .object(["value": .int(3), "unit": .string("seconds")]),
+        ], fields: ["steps": .array([step("s1", text("Hello")), step("s2", text("Next"))])])
+        let untouched = try DisplayHarness(raw)
+        untouched.display.inView(true)
+        untouched.display.remove(.putBack)
+        #expect(untouched.kept.isEmpty)
+        var resume: InAppResume?, timeLeft = 3.0
+        for _ in 1...2 {
+            let harness = try DisplayHarness(raw, resume: resume, displayedBefore: resume != nil)
+            if resume == nil { harness.display.activate("next", [.goToStep(stepId: "s2", branches: [])]) }
+            harness.display.inView(true)
+            #expect(harness.display.isCountingDown)
+            harness.display.remove(.putBack)
+            resume = try #require(harness.kept.last ?? nil)
+            let left = try #require(resume?.pausedDisplay?.messageTimeLeft)
+            #expect(left < timeLeft)
+            timeLeft = left
+        }
+    }
+
+    /// A step change that finds the app on another screen: the step hadn't been shown.
+    @Test func aStepNotYetShownIsViewedWhenItsMessageComesBack() throws {
+        let raw = inAppDelivery("m1", mode: "banner", fields: ["steps": .array([
+            step("s1", column([button("next", [action("goToStep", ["stepId": .string("s2")])])])), step("s2", text("Thanks")),
+        ])])
+        let fits = Locked(true)
+        let first = try DisplayHarness(raw, fits: { _ in fits.current })
+        fits.withLock { $0 = false }
+        first.display.activate("next", [.goToStep(stepId: "s2", branches: [])])
+        #expect(first.gone == .putBack)
+        let back = try DisplayHarness(raw, resume: try #require(first.kept.last ?? nil), displayedBefore: true)
+        #expect(back.types == [.stepViewed])
+        #expect(back.reports.first?.stepId == "s2")
+    }
+
+    /// Back on its first step with nothing entered, it starts again there.
+    @Test func aMessageBackOnItsFirstStepKeepsNothing() throws {
+        let raw = inAppDelivery("m1", mode: "inline", fields: ["steps": .array([step("s1", text("Hello")), step("s2", text("Next"))])])
+        let harness = try DisplayHarness(raw)
+        harness.display.activate("next", [.goToStep(stepId: "s2", branches: [])])
+        harness.display.activate("back", [.back])
+        harness.display.remove(.putBack)
+        #expect(harness.kept.isEmpty)
+    }
+
+    @Test func aMessageThatLeftWithNothingEnteredOrOfAnotherKindKeepsNothing() throws {
+        let field = component("textField", ["questionId": .string("name"), "label": .string("Name"), "inputType": .string("text")])
+        let untouched = try DisplayHarness(inAppDelivery("m1", mode: "inline", root: column([field])))
+        untouched.display.remove(.putBack)
+        #expect(untouched.kept.isEmpty)
+        let modal = try DisplayHarness(inAppDelivery("m1", root: column([field])))
+        modal.display.entered("name", .text("Ada"))
+        modal.display.remove(.putBack)
+        #expect(modal.kept.isEmpty)
+    }
+
     @Test func aMessageSnoozedOnAStepWithItsOwnScreensComesBackThere() throws {
         let screens: JSONValue = .object(["include": .array([.object(["platform": .string("ios"), "value": .string("Home")])])])
         let raw = inAppDelivery("m1", mode: "banner", fields: ["steps": .array([
@@ -1159,7 +1249,7 @@ struct InAppDisplayTests {
     }
 
     /// A second quick tap lands on the next step, which hasn't settled: it submits nothing.
-    @Test func aChoiceMadeAsTheStepChangesDoesntSubmit() throws {
+    @Test func aChoiceMadeAsTheStepChangesDoesntSubmit() async throws {
         func choice(_ id: String) -> JSONValue {
             component("choicePicker", [
                 "questionId": .string(id), "label": .string("Mood"), "submitOnChoose": .bool(true),
@@ -1170,13 +1260,40 @@ struct InAppDisplayTests {
             ])
         }
         let raw = inAppDelivery("m1", fields: ["steps": .array([step("s1", choice("a")), step("s2", choice("b")), step("s3", text("Thanks"))])])
-        let harness = try DisplayHarness(raw, settle: 60)
+        let harness = try DisplayHarness(raw, settle: 0.5)
+        await settle(0.6)
         harness.display.entered("a", .chosen([.string("good")]))
         harness.display.submitOnChoose()
         #expect(harness.display.stepId == "s2")
         harness.display.entered("b", .chosen([.string("good")]))
         harness.display.submitOnChoose()
         #expect(harness.display.stepId == "s2")
+    }
+
+    /// A tap meant for the screen behind lands on the message as it opens.
+    @Test func tapsAreIgnoredWhileTheMessageOpens() async throws {
+        let raw = inAppDelivery("m1", display: ["dismissOnOutsideTap": .bool(true)], root: button("go", [action("dismiss")]))
+        let taps: [(InAppDisplay) -> Void] = [
+            { $0.activate("go", [.dismiss]) }, { $0.close() }, { $0.tappedOutside() },
+        ]
+        for tap in taps {
+            let harness = try DisplayHarness(raw, settle: 0.5)
+            tap(harness.display)
+            #expect(harness.gone == nil)
+            #expect(harness.reports.isEmpty)
+            await settle(0.6)
+            tap(harness.display)
+            #expect(harness.gone == .closed)
+        }
+    }
+
+    /// What custom HTML does by itself as it loads, and VoiceOver's escape, aren't stray taps.
+    @Test func escapeAndHTMLsOwnActionsWorkWhileTheMessageOpens() throws {
+        let harness = try DisplayHarness(inAppDelivery("m1", root: button("go", [action("dismiss")])), settle: 60)
+        harness.display.htmlAction("h", .object(["type": .string("track"), "name": .string("Loaded")]), tapped: false)
+        #expect(harness.actions.tracked.count == 1)
+        #expect(harness.display.systemBack())
+        #expect(harness.gone == .closed)
     }
 
     @Test func aVideoReportsItsStartAndEndOnceADisplay() throws {
@@ -1362,7 +1479,7 @@ struct InAppDisplayTests {
         let message = try #require({ if case .drawable(let m) = checked(raw, html: true) { return m } else { return nil } }())
         let actions = FakeActions()
         var closed: InAppPresentation?
-        let display = InAppDisplay(message, hooks: InAppDisplay.Hooks(actions: actions, report: { _ in }, gone: { closed = $0 }, followOn: { _ in }))
+        let display = InAppDisplay(message, hooks: InAppDisplay.Hooks(actions: actions, report: { _ in }, gone: { closed = $0 }, followOn: { _ in }), timing: DisplayTiming(settle: 0))
         display.start(FakeDrawing())
         let link: JSONValue = .object(["type": .string("openUrl"), "url": .string("https://example.com")])
         display.htmlAction("h", link, tapped: false)

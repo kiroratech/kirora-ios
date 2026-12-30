@@ -48,7 +48,9 @@ protocol InAppDrawing: AnyObject {
     func showProblems(_ problems: [(key: String, message: String)])
 }
 
-/// Where a message of steps on their own screens was left, to go on from (correction 17).
+/// Where a message was left, to go on from: one with steps on their own screens
+/// (correction 17), or an inline message or banner that left the screen part way through
+/// (correction 22).
 struct InAppResume: Sendable, Equatable, Codable {
     var path: [String]
     var displayId: String
@@ -59,6 +61,28 @@ struct InAppResume: Sendable, Equatable, Codable {
     var displayed = true
     /// It ended for the visit: a tour's step whose element never came.
     var ended = false
+    /// For an inline message or banner that left part way through: it comes back as the same
+    /// display, with no Confirm. In memory only, never saved.
+    var pausedDisplay: PausedDisplay?
+
+    /// What else of a display goes on when its message comes back.
+    struct PausedDisplay: Sendable, Equatable {
+        /// The message's revision: a newer one starts again.
+        let revision: Int
+        let tabs: [Int: Int]
+        let videosReported: Set<String>
+        let htmlTracks: Int
+        /// The step it was left on had been shown, and so reported viewed.
+        let isStepShown: Bool
+        /// What was left before the message, and that step, close by themselves.
+        let messageTimeLeft: Double?
+        let stepTimeLeft: Double?
+    }
+
+    /// Without ``pausedDisplay``.
+    private enum CodingKeys: String, CodingKey {
+        case path, displayId, locked, completed, entries, displayed, ended
+    }
 
     /// A tour ended for the visit.
     static func ended(displayId: String) -> InAppResume {
@@ -66,9 +90,10 @@ struct InAppResume: Sendable, Equatable, Codable {
     }
 
     /// Whether `message` still has every step on its path: a newer revision may not. An
-    /// ended one always does.
+    /// ended one always does. A paused display goes on only at its own revision.
     func fits(_ message: InAppMessage) -> Bool {
-        path.allSatisfy { message.step($0) != nil }
+        if let pausedDisplay, pausedDisplay.revision != message.revision { return false }
+        return path.allSatisfy { message.step($0) != nil }
     }
 }
 
@@ -108,7 +133,8 @@ private extension InAppMessage {
 struct DisplayTiming: Sendable {
     /// A message counts as displayed after a continuous second in view (format 15.2).
     var displayedAfter: Double = 1
-    /// After a change of step, taps are ignored this long (format 14.8).
+    /// As a message opens (correction 26), and after a change of step (format 14.8), taps
+    /// are ignored this long.
     var settle: Double = 0.3
     /// How long a tour's step waits for its element, and how often it looks (correction 17).
     var elementWait: Double = 5
@@ -154,7 +180,7 @@ final class InAppDisplay {
         var fits: (String) -> Bool = { _ in true }
         /// Whether a tooltip's element is on screen for step `stepId`, scrolled to if need be.
         var elementPresent: (String) -> Bool = { _ in true }
-        /// Keeps where it is, for a message whose steps have their own screens.
+        /// Keeps where it is, to go on from (``InAppResume``).
         var keep: (InAppResume) -> Void = { _ in }
         /// Already reported displayed this visit: a banner or inline message (format 15.2).
         var displayedBefore = false
@@ -201,6 +227,12 @@ final class InAppDisplay {
     /// Taps before this are ignored (format 14.8).
     private var settledAt = Date.distantPast
     private var takesTaps: Bool { !isGone && Date() >= settledAt }
+    /// The contact's taps and swipes before this were meant for what was on screen before
+    /// the message, and are ignored (correction 26).
+    private var openingEndsAt = Date.distantPast
+    var isOpening: Bool { Date() < openingEndsAt }
+    /// Whether a tap on something with actions runs them now.
+    var canRunTappedActions: Bool { takesTaps && !isOpening }
     /// The step it opened on, until its `stepViewed` is reported: with `displayed`, so a message
     /// nobody saw counts neither (format 15.2).
     private var openingStep: String?
@@ -214,6 +246,8 @@ final class InAppDisplay {
     private var countdownTimer: Task<Void, Never>?
     private var expiryTimer: Task<Void, Never>?
     private var elementTimer: Task<Void, Never>?
+    /// It goes on from a ``InAppResume/PausedDisplay``.
+    private let isResumedDisplay: Bool
     /// A tour's step whose element never came: kept as ended for the visit.
     private var endedForVisit = false
     /// The next step belongs to another screen: the message goes back to waiting once the
@@ -239,9 +273,19 @@ final class InAppDisplay {
         entries = left.map { message.stillAsked($0.entries) } ?? [:]
         displayed = hooks.displayedBefore || left?.displayed == true
         // A banner or inline message shown again in the visit counts no second view.
-        openingStep = displayed && left?.displayed != true ? nil : path[path.count - 1]
+        let paused = left?.pausedDisplay
+        isResumedDisplay = paused != nil
+        let isStepCounted = left?.displayed == true ? paused?.isStepShown == true : displayed
+        openingStep = isStepCounted ? nil : path[path.count - 1]
         messageTimeLeft = message.display.autoDismiss
         stepTimeLeft = message.step(path[path.count - 1])?.autoDismiss
+        if let paused {
+            tabs = paused.tabs
+            videosReported = paused.videosReported
+            htmlTracks = paused.htmlTracks
+            messageTimeLeft = paused.messageTimeLeft
+            if paused.isStepShown { stepTimeLeft = paused.stepTimeLeft }
+        }
         if let scene = hooks.scene {
             stopWatchingScreen = scene.observe { [weak self] in
                 DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.screenChanged() } }
@@ -254,6 +298,7 @@ final class InAppDisplay {
     /// Starts the display once `drawing` has drawn the current step.
     func start(_ drawing: InAppDrawing) {
         self.drawing = drawing
+        openingEndsAt = Date().addingTimeInterval(timing.settle)
         if displayed { reportOpeningStep() }
         waitForExpiry()
         if endsAtStart { dismiss(reason: "autoDismiss") }
@@ -336,12 +381,15 @@ final class InAppDisplay {
     }
 
     /// The close control or a swipe.
-    func close() { dismiss() }
+    func close() {
+        guard !isOpening else { return }
+        dismiss()
+    }
 
     /// A tap outside the message closes a tooltip always (format 5.5), and another when it's
     /// set to; never one the contact has entered something in (14.6).
     func tappedOutside() {
-        guard drawing != nil, !entered, message.display.mode == .tooltip || message.display.dismissOnOutsideTap else { return }
+        guard drawing != nil, !isOpening, !entered, message.display.mode == .tooltip || message.display.dismissOnOutsideTap else { return }
         dismiss()
     }
 
@@ -369,7 +417,7 @@ final class InAppDisplay {
     /// A choice that sends the answers at once was made: like a tap, it counts as
     /// displayed (format 15.2).
     func submitOnChoose() {
-        guard takesTaps else { return }
+        guard canRunTappedActions else { return }
         sendDisplayed()
         run([.submit][...], ActionsResult())
     }
@@ -426,7 +474,7 @@ final class InAppDisplay {
     private var htmlTracks = 0
 
     /// The app moved to another screen: on one its rules don't cover, the message goes back
-    /// to waiting, to start again on one they do. Not a modal or fullscreen message the
+    /// to waiting, to show again on one they do. Not a modal or fullscreen message the
     /// contact has entered something in (format 14.6), as on the web.
     func screenChanged() {
         // While a push prompt is open, the actions after it are still to run: looked at after.
@@ -440,21 +488,36 @@ final class InAppDisplay {
         guard !isGone else { return }
         // Put back: where it was, with what was entered since the step began, so it goes on
         // from there.
-        if outcome == .putBack { keepPlace() } else { sendAnswered() }
+        if outcome == .putBack { keepPlace(isLeavingScreen: true) } else { sendAnswered() }
         isGone = true
         for timer in [displayedTimer, countdownTimer, expiryTimer, elementTimer] { timer?.cancel() }
         stopWatchingScreen()
         hooks.gone(outcome)
     }
 
-    /// A message with steps on their own screens keeps where it is, to go on from there;
-    /// a tour whose element never came, that it ended for the visit.
-    private func keepPlace() {
+    /// A message with steps on their own screens keeps where it is, to go on from there; so
+    /// does an inline message or banner with something entered or past its first step, in
+    /// memory only and only as it leaves the screen; a tour whose element never came, that
+    /// it ended for the visit.
+    private func keepPlace(isLeavingScreen: Bool) {
         if endedForVisit {
             hooks.keep(.ended(displayId: displayId))
         } else if message.steps.contains(where: { $0.screens != nil }) {
-            hooks.keep(InAppResume(path: path, displayId: displayId, locked: locked, completed: completed, entries: entries, displayed: displayed))
+            hooks.keep(place)
+        } else if isLeavingScreen, message.display.mode.displayedOncePerVisit, entered || path.count > 1 || isResumedDisplay {
+            pauseCountDown()
+            var place = place
+            place.pausedDisplay = .init(
+                revision: message.revision, tabs: tabs, videosReported: videosReported, htmlTracks: htmlTracks,
+                isStepShown: shownStepId == stepId, messageTimeLeft: messageTimeLeft, stepTimeLeft: stepTimeLeft
+            )
+            hooks.keep(place)
         }
+    }
+
+    /// Where it is now, with what was entered.
+    private var place: InAppResume {
+        InAppResume(path: path, displayId: displayId, locked: locked, completed: completed, entries: entries, displayed: displayed)
     }
 
     /// There's a step before this one the contact may go back to.
@@ -559,7 +622,8 @@ final class InAppDisplay {
     /// after a submit that went through, one that fails is skipped (correction 23). A
     /// click is reported only for the contact's own tap (format 17.4).
     private func activate(_ componentId: String, _ actions: [Action], byContact: Bool) {
-        guard takesTaps else { return }
+        // What an html document does by itself as it loads isn't a tap.
+        guard byContact ? canRunTappedActions : takesTaps else { return }
         let onlyDismiss = actions == [.dismiss]
         if onlyDismiss || byContact {
             sendDisplayed()
@@ -787,7 +851,7 @@ final class InAppDisplay {
     // MARK: - Steps
 
     private func stepChanged(back: Bool) {
-        keepPlace()
+        keepPlace(isLeavingScreen: false)
         elementTimer?.cancel()
         elementTimer = nil
         settledAt = .distantFuture

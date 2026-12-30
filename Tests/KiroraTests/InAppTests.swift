@@ -145,6 +145,8 @@ struct InAppStreamTests {
         // "Try again" connects at once.
         kirora.retryInbox()
         let stream = try #require(await app.server.stream(0))
+        // Heard before Kirora answers: on a busy machine the two would arrive as one.
+        #expect(await eventually { heard.current.last == .loading })
         stream.send("connected", connectedEvent())
         stream.send("ready", .object(["stateVersion": .int(1)]))
         #expect(await eventually { heard.current.last == .ready })
@@ -3054,6 +3056,48 @@ struct InAppShowingTests {
         kirora.trackScreenView("Checkout")
         #expect(await eventually { presenter.shown.count == 2 })
         #expect(presenter.showing("m1")?.resume?.path == ["s1", "s2"])
+    }
+
+    /// The same display coming back: Kirora isn't asked again, and nothing entered is saved.
+    @Test func aPausedDisplayComesBackWithoutAnotherConfirm() async throws {
+        let (app, presenter) = withPresenter()
+        let (kirora, stream) = try await signedIn(app, options: { $0.trackSessions = true })
+        stream.send("delivery", inAppDelivery("m1", mode: "banner"))
+        #expect(await eventually { presenter.onScreen == ["m1"] })
+        var place = InAppResume(path: ["s1"], displayId: "d1", locked: 0, completed: false, entries: ["name": .text("Ada")])
+        place.pausedDisplay = .init(revision: 1, tabs: [:], videosReported: [], htmlTracks: 0, isStepShown: true, messageTimeLeft: nil, stepTimeLeft: nil)
+        presenter.showing("m1")?.keep(place)
+        await settle()
+        await kirora.inApp!.file.writesDone()
+        let saved = String(decoding: try Data(contentsOf: kirora.inApp!.file.url), as: UTF8.self)
+        #expect(saved.contains("m1") && !saved.contains("Ada"))
+        presenter.end("m1", .putBack)
+        #expect(await eventually { presenter.shown.count == 2 })
+        #expect(presenter.showing("m1")?.resume == place)
+        #expect(app.server.requests("POST", "/client/v1/in-app/messages/m1/confirm").count == 1)
+        // Snoozed, that display is over: the next is asked for as any other.
+        presenter.end("m1", .snoozed(0.05))
+        #expect(await eventually { presenter.shown.count == 3 })
+        #expect(presenter.showing("m1")?.resume == nil)
+        #expect(app.server.requests("POST", "/client/v1/in-app/messages/m1/confirm").count == 2)
+    }
+
+    /// The visit it was shown in is over by the time it leaves: it starts again.
+    @Test func aDisplayFromAnEarlierVisitDoesNotGoOn() async throws {
+        let (app, presenter) = withPresenter()
+        let (kirora, stream) = try await signedIn(app, options: { $0.trackSessions = true })
+        stream.send("delivery", inAppDelivery("m1", mode: "banner"))
+        #expect(await eventually { presenter.onScreen == ["m1"] })
+        app.clock.advance(31 * 60)
+        kirora.track("Back")
+        var place = InAppResume(path: ["s1"], displayId: "d1", locked: 0, completed: false, entries: ["name": .text("Ada")])
+        place.pausedDisplay = .init(revision: 1, tabs: [:], videosReported: [], htmlTracks: 0, isStepShown: true, messageTimeLeft: nil, stepTimeLeft: nil)
+        presenter.showing("m1")?.keep(place)
+        await settle()
+        presenter.end("m1", .putBack)
+        #expect(await eventually { presenter.shown.count == 2 })
+        #expect(presenter.showing("m1")?.resume == nil)
+        #expect(app.server.requests("POST", "/client/v1/in-app/messages/m1/confirm").count == 2)
     }
 
     @Test func aRevisionWithoutTheStepItWasLeftOnStartsAgain() async throws {
