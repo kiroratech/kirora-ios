@@ -277,13 +277,18 @@ final class InAppComponentBuilder {
             contentUnderClose.append(ContentUnderClose(view: stack, holder: pinned, gap: 0, place: .aside))
         }
         pin(pinned, in: box, margins: true, justify: spans ? .spaceBetween : container.justify, axis: axis)
+        applySizeAndActions(of: container, id: id, to: box)
+        return box
+    }
+
+    /// The size, label and actions a row or column gives its box, scrollable or not.
+    private func applySizeAndActions(of container: Container, id: String?, to box: InAppBoxView) {
         size(box, width: container.width, height: container.height)
         if let actions = container.actions {
             tappable(box, label: container.label, componentId: id, actions: actions)
         } else {
             box.accessibilityLabel = container.label
         }
-        return box
     }
 
     /// A scrollable row (format 6.16): its children at their own widths, scrolling
@@ -303,8 +308,7 @@ final class InAppComponentBuilder {
         ])
         box.addSubview(scroll)
         pinEdges(scroll, to: box.layoutMarginsGuide)
-        size(box, width: container.width, height: container.height)
-        box.accessibilityLabel = container.label
+        applySizeAndActions(of: container, id: id, to: box)
         return box
     }
 

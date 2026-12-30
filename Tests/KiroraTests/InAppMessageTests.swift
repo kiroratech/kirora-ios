@@ -1246,6 +1246,27 @@ struct InAppDisplayTests {
         #expect(harness.gone == .closed)
     }
 
+    /// Such as a catalog item's card.
+    @Test(arguments: ["row", "column"]) func pressingACardOpensItsLinkAndReportsItsClick(type: String) throws {
+        let card = component(type, [
+            "id": .string("item-1"), "label": .string("Blue shoes"), "children": .array([text("Blue shoes")]),
+            "actions": .array([action("openUrl", ["url": .string("https://example.com/shoes")])]),
+        ])
+        let delivery = inAppDelivery("m1", root: column([card]))
+        let read = try #require(message(delivery).steps[0].root.all.first { $0.id == "item-1" })
+        let actions: [Action]?
+        switch read.kind {
+        case .row(let container), .column(let container): actions = container.actions
+        default: actions = nil
+        }
+        let harness = try DisplayHarness(delivery)
+        harness.display.activate("item-1", try #require(actions))
+        #expect(harness.actions.opened == ["https://example.com/shoes"])
+        let clicks = harness.reports.filter { $0.type == .clicked }
+        #expect(clicks.map(\.componentId) == ["item-1"])
+        #expect(harness.gone == nil)
+    }
+
     @Test func anAppActionNeedsTheAppsHandler() throws {
         let harness = try DisplayHarness(inAppDelivery("m1"))
         let run: [Action] = [.performAction(action: "openChat", value: "billing"), .dismiss]
