@@ -110,11 +110,14 @@ final class InAppTooltipPlacer {
     /// The arrow on the card's edge nearest `target`, the element in the card.
     private func drawArrow(_ side: TooltipSide, target: CGRect) {
         let card = frame.card, bounds = card.bounds
-        arrow.fillColor = frame.style.background.resolvedColor(with: card.traitCollection).cgColor
+        arrow.fillColor = (card.backgroundColor ?? frame.style.background).resolvedColor(with: card.traitCollection).cgColor
         let size: CGFloat = 10
-        // Clear of the rounded corners.
-        let x = min(max(target.midX, 16), bounds.width - 16)
-        let y = min(max(target.midY, 16), bounds.height - 16)
+        // Clear of the rounded corners as drawn; in the middle of a side too short for that.
+        let corner = max(16, min(card.radius, min(bounds.width, bounds.height) / 2) + size)
+        func along(_ target: CGFloat, _ length: CGFloat) -> CGFloat {
+            length < corner * 2 ? length / 2 : min(max(target, corner), length - corner)
+        }
+        let x = along(target.midX, bounds.width), y = along(target.midY, bounds.height)
         // The middle of its base, and which way it points.
         let base: CGPoint, out: CGVector
         switch side {

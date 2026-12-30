@@ -167,7 +167,7 @@ class InAppBoxView: UIView {
     var darkEdge = true
     /// The radius asked for; drawn at most half the shorter side, as CSS does, since
     /// continuous corners past that draw a bow tie.
-    private var radius: CGFloat = 0
+    private(set) var radius: CGFloat = 0
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -187,13 +187,19 @@ class InAppBoxView: UIView {
         layer.cornerCurve = .continuous
         applyEffects(box.effects, borderColor: style.color(box.borderColor) ?? defaultBorder)
         gradientSpec = box.gradient
-        if box.gradient != nil, gradient == nil {
+        if box.gradient == nil {
+            // The step before this one had one.
+            gradient?.removeFromSuperlayer()
+            gradient = nil
+        } else if gradient == nil {
             let layer = CAGradientLayer()
             self.layer.insertSublayer(layer, at: 0)
             gradient = layer
         }
         layoutMargins = style.insets(box.padding)
         refreshColors()
+        // The corners and the gradient follow the size.
+        setNeedsLayout()
     }
 
     func applyEffects(_ effects: Effects, borderColor: UIColor?) {

@@ -19,6 +19,7 @@ final class InAppMessageFrame {
     let progress = UILabel()
     private let close = InAppButton(type: .custom)
     private let closeDisc = UIView()
+    private let clip = InAppBoxView()
     private let fade = InAppFadeView()
     /// A box over the app keeps its last buttons in view below the rest, under a rule that
     /// shows while the rest scrolls.
@@ -60,7 +61,6 @@ final class InAppMessageFrame {
             spotlight = layer
         }
 
-        card.apply(Box(backgroundColor: .named("background"), borderRadius: mode == .fullscreen ? 0 : style.theme.borderRadius), style: style)
         // A tooltip's shadow is enough in dark mode.
         card.darkEdge = mode != .tooltip
         card.clipsToBounds = false
@@ -71,9 +71,7 @@ final class InAppMessageFrame {
         host.addSubview(card)
 
         // What scrolls, clipped to the card's corners.
-        let clip = UIView()
         clip.clipsToBounds = true
-        clip.layer.cornerRadius = card.layer.cornerRadius
         card.addSubview(clip)
         pinEdges(clip, to: card)
 
@@ -153,7 +151,6 @@ final class InAppMessageFrame {
             // When it scrolls, the words fade into the background at the bottom.
             fade.isUserInteractionEnabled = false
             fade.translatesAutoresizingMaskIntoConstraints = false
-            fade.colors = style.background
             column.addSubview(fade)
             NSLayoutConstraint.activate([
                 fade.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
@@ -285,9 +282,23 @@ final class InAppMessageFrame {
         }
     }
 
+    /// The card's colour, gradient and corners: the root's own, or the theme's. Set before
+    /// the border, which it clears.
+    func setFill(_ root: Box) {
+        var box = root
+        // A name the theme doesn't have is no colour: never words with nothing behind them.
+        if style.color(box.backgroundColor) == nil { box.backgroundColor = .named("background") }
+        if mode == .fullscreen { box.borderRadius = 0 } else if box.borderRadius == 0 { box.borderRadius = style.theme.borderRadius }
+        card.apply(box, style: style)
+        clip.apply(Box(borderRadius: box.borderRadius), style: style)
+        // Near enough to a gradient's at the foot, as on the web.
+        fade.colors = card.backgroundColor ?? style.background
+        setCloseColor(over: root.backgroundColor)
+    }
+
     /// The close button's colour on `fill`, the root's own: 80% of whichever of the text and
     /// the button text stands out more; elsewhere the text at 60%.
-    func setCloseColor(over fill: ColorValue?) {
+    private func setCloseColor(over fill: ColorValue?) {
         closeDisc.backgroundColor = (style.color(fill) ?? style.background).withAlphaComponent(0.85)
         guard let fill, fill != .named("background"), let under = style.color(fill) else {
             close.tintColor = style.text.withAlphaComponent(0.6)

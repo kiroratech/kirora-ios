@@ -349,10 +349,10 @@ final class InAppMessageController: NSObject, InAppDrawing {
     /// Draws step `stepId`'s components in place of the last.
     private func draw(_ stepId: String, pinsButtons: Bool = true) {
         guard var step = message.step(stepId) else { return }
-        // The root's border is the frame's, drawn once (not on the content as well).
+        // The root's fill, border and shadow are the frame's to draw, not the content's.
+        frame.setFill(step.root.rootFill)
         frame.setBorder(step.root.rootBorder)
-        frame.setCloseColor(over: step.root.fill)
-        step.root = step.root.withoutBorder
+        step.root = step.root.withoutFrame
         for video in builder.videos { video.pause() }
         for document in builder.html { document.stop() }
         // While its field is still in the message, so it's heard to end.

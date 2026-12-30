@@ -109,13 +109,19 @@ struct InAppMessageCheckTests {
         #expect(rest.children.count == 2 && last.children.count == 2)
         // The gap above them, the root's padding around them.
         #expect(rest.box.padding.bottom == 0 && last.box.padding == Insets(top: 12, end: 16, bottom: 20, start: 16))
-        // Nothing to split: no buttons at the end, only buttons, or a gradient behind them.
+        // Nothing to split: no buttons at the end, or only buttons.
         #expect(try root([button("go", [action("submit")]), text("Hi")]).lastButtons == nil)
         #expect(try root([button("go", [action("submit")])]).lastButtons == nil)
         let gradient: JSONValue = .object(["type": .string("linear"), "angle": .int(180), "stops": .array([
             .object(["color": .string("accent"), "at": .int(0)]), .object(["color": .string("background"), "at": .int(100)]),
         ])])
-        #expect(try root([text("Hi"), button("go", [action("submit")])], fields: ["backgroundGradient": gradient]).lastButtons == nil)
+        // The frame draws the fill behind both parts, and neither draws it again.
+        let filled = try root([text("Hi"), button("go", [action("submit")])], fields: ["backgroundGradient": gradient, "backgroundColor": .string("#0B7050"), "borderRadius": .int(24), "shadow": .string("large")])
+        #expect(filled.rootFill.gradient != nil && filled.rootFill.backgroundColor != nil && filled.rootFill.borderRadius == 24)
+        #expect(filled.withoutFrame.rootFill == Box())
+        guard case .column(let content) = filled.withoutFrame.kind else { throw CancellationError() }
+        #expect(content.box.effects.shadow == .none)
+        #expect(filled.withoutFrame.lastButtons != nil)
     }
 
     @Test func aThemeHoldsAtMost34Colours() {
@@ -152,7 +158,7 @@ struct InAppMessageCheckTests {
         // The frame takes all three; the content keeps none of them.
         let border = try #require(shown.steps[0].root.rootBorder)
         #expect(border.effects.borderWidth == 2 && border.effects.dashed && border.borderColor != nil)
-        #expect(shown.steps[0].root.withoutBorder.rootBorder == nil)
+        #expect(shown.steps[0].root.withoutFrame.rootBorder == nil)
     }
 
     @Test func readsProgressTabsScrollingRowsAndOptionDetails() throws {

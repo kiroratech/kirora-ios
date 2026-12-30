@@ -37,11 +37,10 @@ extension Component {
 
     /// A root column split in two for a box over the app: its last buttons (buttons, or
     /// rows of only buttons, at its end), to stay in view below the rest as it scrolls,
-    /// and the rest. Nil when it ends in no buttons, has nothing else, or can't be split
-    /// cleanly (a gradient, rounded fill or tap of its own).
+    /// and the rest. Nil when it ends in no buttons, has nothing else, or has a tap of its
+    /// own. Its fill is the frame's (``withoutFrame``), so both parts show it.
     var lastButtons: (rest: Component, buttons: Component)? {
-        guard case .column(let root) = kind, root.box.gradient == nil, root.actions == nil,
-              root.box.backgroundColor == nil || root.box.borderRadius == 0 else { return nil }
+        guard case .column(let root) = kind, root.actions == nil else { return nil }
         func isButtons(_ child: Component) -> Bool {
             switch child.kind {
             case .button: return true
@@ -61,15 +60,23 @@ extension Component {
         return (Component(id: id, kind: .column(rest)), Component(id: nil, kind: .column(buttons)))
     }
 
-    /// A root's own fill, which the close button stands out against.
-    var fill: ColorValue? { box?.backgroundColor }
+    /// The root's colour, gradient and corners. The card draws them, so they reach behind the
+    /// close button and to the edges of a full screen (format 5.7).
+    var rootFill: Box {
+        Box(backgroundColor: box?.backgroundColor, gradient: box?.gradient, borderRadius: box?.borderRadius ?? 0)
+    }
 
-    /// This component without its border, which the frame draws instead.
-    var withoutBorder: Component {
+    /// This component without what the frame draws instead: its fill, border and shadow.
+    var withoutFrame: Component {
         var copy = self
+        copy.box?.backgroundColor = nil
+        copy.box?.gradient = nil
+        copy.box?.borderRadius = 0
         copy.box?.borderColor = nil
         copy.box?.effects.borderWidth = nil
         copy.box?.effects.dashed = false
+        // With no fill over it, a shadow would show through the content.
+        copy.box?.effects.shadow = .none
         return copy
     }
 }
