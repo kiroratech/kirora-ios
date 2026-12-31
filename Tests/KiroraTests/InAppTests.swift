@@ -1269,6 +1269,47 @@ struct InAppShowingTests {
         #expect(kirora.inAppListeners.look == nil)
     }
 
+    @Test func theInboxsWordsFollowTheAppsLanguage() async throws {
+        let (app, _) = withPresenter()
+        let (kirora, stream) = try await signedIn(app, options: { $0.language = "fr-CA" })
+        stream.send("connected", .object([
+            "streamId": .string("stream_1"), "serverTime": .string("2027-01-01T00:00:00.000Z"),
+            "unchanged": .bool(false), "unreadCount": .int(0),
+            "inbox": .object(["settings": .object(["labels": .object(["title": .object([
+                "en": .string("Messages"), "fr": .string("Boîte"), "pt": .string("Caixa"), "pt-BR": .string("Mensagens"),
+                "he": .string("הודעות"),
+            ])])]), "theme": testTheme]),
+        ]))
+        stream.send("ready", .object(["stateVersion": .int(1)]))
+        func title() -> String { InboxLook.words(.title, kirora.inAppListeners.look) }
+        #expect(await eventually { title() == "Boîte" })
+        let heard = Locked(0)
+        let registration = kirora.addInboxListener { _ in heard.withLock { $0 += 1 } }
+        defer { registration.remove() }
+        #expect(await eventually { heard.current == 1 })
+        // The button and an open panel draw again with a new one, once.
+        kirora.setLanguage("pt-BR")
+        kirora.setLanguage("pt-BR")
+        #expect(await eventually { heard.current == 2 })
+        #expect(title() == "Mensagens")
+        // No words in it: English, not the phone's next language.
+        kirora.setLanguage("ja")
+        #expect(title() == "Messages")
+        // None, or not a language tag: the language the app is shown in.
+        for language in [nil, "", " fr", "pt_BR", "French (France)", "fr-", "f", "en-a", "x-private"] {
+            kirora.setLanguage("fr")
+            kirora.setLanguage(language)
+            #expect(kirora.inAppListeners.look?.language == nil, "\(language ?? "nil")")
+        }
+        for language in ["fr", "zh-Hant-TW", "es-419", "ar-u-nu-latn"] {
+            kirora.setLanguage(language)
+            #expect(kirora.inAppListeners.look?.language == language)
+        }
+        // A code since changed finds the words under the new one.
+        kirora.setLanguage("iw-IL")
+        #expect(title() == "הודעות")
+    }
+
     @Test func aMessageOnScreenTakesANewColorScheme() async throws {
         let (app, presenter) = withPresenter()
         let (kirora, stream) = try await signedIn(app, options: { $0.colorScheme = .light })

@@ -51,7 +51,9 @@
 - The inbox in a screen or tab of your own: `KiroraInbox` (SwiftUI) and `KiroraInboxView`
   (UIKit) draw the same list as the panel, in the space you give them.
 - The inbox's own words, such as "Mark all as read", come from your workspace's inbox
-  settings, in the user's language where you've given it.
+  settings, in the language your app is shown in, or else in English. If your app has its
+  own language menu or translates in its own code, set the new `language` option and call
+  `setLanguage(_:)` when the user changes it.
 - The inbox starts with the newest 100 messages. The list loads older ones as the user
   scrolls down; for your own list, use `hasMore` in `KiroraInboxState` and
   `fetchNextInboxPage()`. The unread count always covers the whole inbox.

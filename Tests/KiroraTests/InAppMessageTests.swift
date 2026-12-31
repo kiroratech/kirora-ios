@@ -284,10 +284,28 @@ struct InAppMessageCheckTests {
         #expect(!look.showUnreadCount)
         #expect(InboxLook.words(.title, look, languages: ["fr-FR"]) == "Boîte")
         #expect(InboxLook.words(.title, look, languages: ["de", "fr"]) == "Boîte")
-        // None of the device's languages: Kirora's English, not the SDK's.
+        // None of the app's languages: Kirora's English, not the SDK's.
         #expect(InboxLook.words(.title, look, languages: ["de"]) == "Messages")
         #expect(InboxLook.words(.offline, look, languages: ["de"]) == InboxLabel.offline.own)
         #expect(InboxLook.words(.title, nil, languages: ["fr"]) == "Inbox")
+    }
+
+    /// On a French phone, the inbox is in French only if the app is.
+    @Test(arguments: [(nil, "Messages"), (["en"], "Messages"), (["en", "fr"], "Boîte")] as [([String]?, String)])
+    func theInboxFollowsTheAppsLanguages(declared: [String]?, title: String) throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).bundle")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var info: [String: Any] = ["CFBundleIdentifier": "test.app", "CFBundleDevelopmentRegion": "en"]
+        info["CFBundleLocalizations"] = declared
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0)
+            .write(to: folder.appendingPathComponent("Info.plist"))
+        let app = try #require(Bundle(url: folder))
+        let look = try #require(InboxLook(.object([
+            "settings": .object(["labels": .object(["title": .object(["en": .string("Messages"), "fr": .string("Boîte")])])]),
+            "theme": testTheme,
+        ])))
+        #expect(InboxLook.words(.title, look, languages: InboxLook.appLanguages(of: app, userLanguages: ["fr-FR", "en-US"])) == title)
     }
 
     @Test func checksTheAppsInboxThemeAndKeepsWhatsValid() {

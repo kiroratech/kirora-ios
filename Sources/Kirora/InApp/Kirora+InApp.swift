@@ -255,6 +255,14 @@ extension Kirora {
         inAppListeners.setTheme(theme)
     }
 
+    /// Replaces ``KiroraOptions/language``, such as when the user picks another in the app's own
+    /// menu: the inbox button and an open inbox take it at once. `nil`, or a value that isn't a
+    /// language tag, goes back to the language iOS shows your app in. It isn't saved: set it
+    /// again each time the app starts. It never fails.
+    public func setLanguage(_ language: String?) {
+        inAppListeners.setLanguage(language)
+    }
+
     /// Closes the SDK's inbox panel, if it's open or an ``openInbox()`` is still waiting for
     /// a sign-in.
     public func closeInbox() {
@@ -411,6 +419,8 @@ final class InAppListeners: Sendable {
         var theme: CheckedInboxTheme?
         /// The app's `colorScheme`, for messages, and the inbox unless `theme` has a mode.
         var colorScheme = KiroraColorScheme.system
+        /// The app's `language`, for the inbox's own words.
+        var language: String?
         var status = InboxStatus.off
         var statusWatchers: [UUID: AppListener<InboxStatus>] = [:]
     }
@@ -427,10 +437,11 @@ final class InAppListeners: Sendable {
     var inbox: KiroraInboxState { state.current.latest }
     var status: InboxStatus { state.current.status }
     var colorScheme: KiroraColorScheme { state.current.colorScheme }
-    /// The workspace's look with the app's theme and colour scheme over it, as the SDK's
+    /// The workspace's look with the app's theme, colour scheme and language, as the SDK's
     /// inbox draws it. Over the SDK's own until the workspace's arrives; nil with none.
     var look: InboxLook? {
-        let (look, theme, scheme) = state.withLock { ($0.look, $0.theme, $0.colorScheme) }
+        var (look, theme, scheme, language) = state.withLock { ($0.look, $0.theme, $0.colorScheme, $0.language) }
+        look?.language = language
         guard theme != nil || scheme != .system else { return look }
         var shown = look ?? .own
         shown.colorScheme = scheme
@@ -447,6 +458,18 @@ final class InAppListeners: Sendable {
             // An inbox with a mode of its own looks the same.
             if state.theme?.mode == nil { state.inbox.values.forEach { $0.send(state.latest) } }
             return true
+        }
+    }
+
+    /// `language` and `setLanguage(_:)`: the button and an open panel hear it at once. One that
+    /// isn't a language tag counts as none, with an error logged.
+    func setLanguage(_ language: String?) {
+        let checked = language.flatMap { isLanguageTag($0) ? $0 : nil }
+        if let language, checked == nil { log.error("language: \"\(language)\" isn't a language tag such as \"fr\" or \"pt-BR\", so it's ignored") }
+        state.withLock { state in
+            guard state.language != checked else { return }
+            state.language = checked
+            state.inbox.values.forEach { $0.send(state.latest) }
         }
     }
 

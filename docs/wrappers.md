@@ -104,6 +104,7 @@ let kirora = Kirora(options: KiroraOptions(
     // Only what the app set: .system when it left colorScheme out, and a nil `mode` in
     // inboxTheme when it left that out, or the inbox stops following colorScheme.
     colorScheme: colorScheme,
+    language: language, // nil when the app left it out
     inboxTheme: inboxTheme
 ))
 
@@ -169,6 +170,11 @@ gave none) is a failed fetch, as `fail` is.
 
 ## In-app messages and the inbox
 
+- **The inbox's own words** are in the app's `language`, or without one, in the language iOS
+  shows the app in. Pass on `language` and `setLanguage(_:)` as they are: the SDK checks the
+  tag. An app translated in JavaScript or Dart must set `language`, or list its languages
+  under `CFBundleLocalizations` in its `Info.plist`; otherwise the inbox uses the app's
+  development language, usually English. Say so in the wrapper's guide.
 - **Links** in messages and the inbox go to the handler of `setDeepLinkHandler`, as a push's
   do: after a native `handleDeepLink`, and for 1.5 seconds at most. The message goes on to
   its next action meanwhile. The inbox panel closes only once a link has opened in the app.

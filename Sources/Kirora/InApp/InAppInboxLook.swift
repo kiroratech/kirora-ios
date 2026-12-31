@@ -13,6 +13,8 @@ struct InboxLook: Sendable, Equatable {
     var theme: InAppTheme
     /// The app's: its inbox theme's mode, or its `colorScheme`.
     var colorScheme = KiroraColorScheme.system
+    /// The app's `language`; nil: the one iOS shows the app in.
+    var language: String?
 
     /// Reads `connected`'s `inbox`; nil when it isn't usable.
     init?(_ raw: JSONValue?) {
@@ -30,25 +32,51 @@ struct InboxLook: Sendable, Equatable {
         self.theme = theme
     }
 
-    /// A label's words in the first of the device's languages Kirora sent, else Kirora's
-    /// English, as on the web. The SDK's own only until a connect has answered.
-    static func words(_ label: InboxLabel, _ look: InboxLook?, languages: [String] = Locale.preferredLanguages) -> String {
-        guard let byLanguage = look?.labels[label] else { return label.own }
-        return words(in: byLanguage, languages: languages) ?? label.own
+    /// A label's words in the app's `language`, or the one iOS shows the app in, else Kirora's
+    /// English. The SDK's own only until a connect has answered.
+    static func words(_ label: InboxLabel, _ look: InboxLook?, languages: [String]? = nil) -> String {
+        guard let look, let byLanguage = look.labels[label] else { return label.own }
+        return words(in: byLanguage, languages: languages ?? look.languages) ?? label.own
+    }
+
+    /// The languages to look for its words in, best first.
+    var languages: [String] { language.map { [$0] } ?? Self.appLanguages() }
+
+    /// The languages `app` is shown in, best first: those it declares that suit the user, else its
+    /// development region's. So an app only in English has an English inbox on a French phone.
+    /// The same answer as `Bundle.preferredLocalizations`, for any `userLanguages`.
+    static func appLanguages(of app: Bundle = .main, userLanguages: [String] = Locale.preferredLanguages) -> [String] {
+        Bundle.preferredLocalizations(from: app.localizations, forPreferences: userLanguages)
     }
 
     /// The words for the first of `languages` that `byLanguage` has, by the whole tag or its language
     /// alone, else English, as on the web.
     private static func words(in byLanguage: [String: String], languages: [String]) -> String? {
         for language in languages {
-            let lower = language.lowercased()
-            let base = lower.split(separator: "-").first.map(String.init)
+            var parts = language.lowercased().split(separator: "-").map(String.init)
+            if let code = parts.first { parts[0] = currentLanguageCodes[code] ?? code }
+            let lower = parts.joined(separator: "-"), base = parts.first
             if let key = byLanguage.keys.first(where: { $0.lowercased() == lower }) ?? byLanguage.keys.first(where: { $0.lowercased() == base }) {
                 return byLanguage[key]
             }
         }
         return byLanguage["en"]
     }
+}
+
+/// Languages whose code has changed, by the old one: Hebrew, Indonesian and Yiddish.
+private let currentLanguageCodes = ["iw": "he", "in": "id", "ji": "yi"]
+
+/// Language, script, region, variants, extensions and private use, in BCP 47's order.
+private let languageTagPattern = try? NSRegularExpression(
+    pattern: "^[a-z]{2,8}(-[a-z]{3}){0,3}(-[a-z]{4})?(-([a-z]{2}|[0-9]{3}))?(-([a-z0-9]{5,8}|[0-9][a-z0-9]{3}))*"
+        + "(-[a-wyz0-9](-[a-z0-9]{2,8})+)*(-x(-[a-z0-9]{1,8})+)?\\z",
+    options: .caseInsensitive
+)
+
+/// Whether `tag` is a well-formed language tag (BCP 47), such as `en` or `pt-BR`; not `pt_BR` or `en-a`.
+func isLanguageTag(_ tag: String) -> Bool {
+    languageTagPattern?.firstMatch(in: tag, range: NSRange(tag.startIndex..., in: tag)) != nil
 }
 
 /// The inbox's own words, by their names in `connected`'s `inbox.settings.labels`.

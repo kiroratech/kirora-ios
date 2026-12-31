@@ -141,7 +141,7 @@ final class InboxPanelController: UITableViewController {
     /// The look to draw now: the preview's, or the client's.
     private var currentLook: InboxLook? { previewing?.look ?? client?.inAppListeners.look }
 
-    /// The inbox's words for the device's language, as Kirora sent them: worked out with the
+    /// The inbox's words in the app's language, as Kirora sent them: worked out with the
     /// look, as the list asks for them per row.
     private var labels: [InboxLabel: String] = [:]
     func words(_ label: InboxLabel) -> String { labels[label] ?? label.own }
@@ -151,7 +151,8 @@ final class InboxPanelController: UITableViewController {
     private func restyle() {
         let look = currentLook
         shownLook = look
-        labels = Dictionary(uniqueKeysWithValues: InboxLabel.allCases.map { ($0, InboxLook.words($0, look)) })
+        let languages = look?.languages
+        labels = Dictionary(uniqueKeysWithValues: InboxLabel.allCases.map { ($0, InboxLook.words($0, look, languages: languages)) })
         colors = InboxCell.Colors(look)
         let mode = look.interfaceStyle
         // The bar around an embedded list is the app's.

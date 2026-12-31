@@ -126,6 +126,7 @@ public final class Kirora: @unchecked Sendable {
         let listeners = InAppListeners(linkSchemes: options.linkSchemes, log: log)
         listeners.setTheme(options.inboxTheme)
         listeners.setColorScheme(options.colorScheme)
+        listeners.setLanguage(options.language)
         inAppListeners = listeners
         inAppScene = environment.inAppScene
         // The client, for the in-app actions: set once it exists.

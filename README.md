@@ -419,6 +419,19 @@ It has no title or close button, since the screen is yours. VoiceOver still read
 
 The inbox starts with the newest 100 messages. The list loads older ones as the user scrolls down, and reconnects when they pull down while offline.
 
+The inbox's own words, such as "Mark all as read", are in the language iOS shows your app in, or in English if Kirora doesn't have them in that language. iOS picks it from the languages your app supports, so an app only in English has an English inbox on a French phone. If your app has its own language menu, or translates in its own code, set `language`, and call `setLanguage(_:)` when the user changes it:
+
+```swift
+let kirora = Kirora(options: KiroraOptions(
+    clientKey: "kirora_pk_…",
+    language: "pt-BR"                                              // the language your app is showing
+))
+
+kirora.setLanguage("fr")                                           // later, when the user changes it
+```
+
+It isn't saved, so set it each time your app starts. `setLanguage(nil)` goes back to the language iOS shows your app in. Without `language`, an app translated without `.lproj` folders must list its languages under `CFBundleLocalizations` in its `Info.plist`; otherwise iOS uses the app's development language. Messages keep their own language.
+
 The button and the list follow your workspace's theme. To change their look in code, set `inboxTheme`, or call `setInboxTheme(_:)` later:
 
 ```swift
@@ -479,6 +492,7 @@ Without tracking consent, Kirora hears only the user's answers and a tap that sa
 | `beforeSend` | `nil` | Change or drop each event before it's stored |
 | `inApp` | on | `KiroraInAppOptions(enabled:startPaused:)`, or `.off` |
 | `colorScheme` | `.system` | `.system`, `.light` or `.dark`; how in-app messages and the inbox are drawn |
+| `language` | `nil` | A language tag such as `fr` or `pt-BR`, for the inbox's own words; `nil` uses the language iOS shows your app in |
 | `inboxTheme` | `nil` | `KiroraInboxTheme`; the look of the inbox button and list, over your workspace's theme |
 | `linkSchemes` | `[]` | Schemes in-app links may open besides `https` |
 | `allowCustomHtml` | `false` | Show messages with custom HTML, sandboxed |
@@ -508,6 +522,7 @@ Without tracking consent, Kirora hears only the user's answers and a tap that sa
 | `openInbox()` / `closeInbox()` | Opens or closes the SDK's inbox panel |
 | `addInboxListener(_:) -> KiroraListenerRegistration` | Hears the inbox at once and on every change |
 | `setColorScheme(_ scheme: KiroraColorScheme)` | Changes messages and the inbox to light or dark mode, or to follow the device |
+| `setLanguage(_ language: String?)` | Changes the language of the inbox's own words; `nil` goes back to the language iOS shows your app in |
 | `setInboxTheme(_ theme: KiroraInboxTheme?)` | Changes the look of the inbox button and list; `nil` goes back to your workspace's |
 | `getInboxMessages() -> [KiroraInboxMessage]` | The inbox messages loaded so far, newest first |
 | `fetchNextInboxPage() async throws` | Loads the next older messages; does nothing when there are none |

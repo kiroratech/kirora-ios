@@ -86,6 +86,12 @@ public struct KiroraOptions: Sendable {
     /// sets on its windows. Change it later with ``Kirora/setColorScheme(_:)``.
     public var colorScheme: KiroraColorScheme
 
+    /// The language your app is showing, as a language tag such as `fr` or `pt-BR`, for the
+    /// inbox's own words. Set it if your app has its own language menu or translates in its own
+    /// code. Not set, the inbox uses the language iOS shows your app in. Messages and what's
+    /// sent to Kirora don't change. Change it later with ``Kirora/setLanguage(_:)``.
+    public var language: String?
+
     /// Restyles Kirora's inbox button and panel, over the workspace's theme. Change it
     /// later with ``Kirora/setInboxTheme(_:)``.
     public var inboxTheme: KiroraInboxTheme?
@@ -107,9 +113,11 @@ public struct KiroraOptions: Sendable {
         allowCustomHtml: Bool = false,
         handleInAppAction: (@MainActor @Sendable (KiroraInAppAction) -> Void)? = nil,
         colorScheme: KiroraColorScheme = .system,
+        language: String? = nil,
         inboxTheme: KiroraInboxTheme? = nil
     ) {
         self.colorScheme = colorScheme
+        self.language = language
         self.inboxTheme = inboxTheme
         self.inApp = inApp
         self.linkSchemes = linkSchemes
