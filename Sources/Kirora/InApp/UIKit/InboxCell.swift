@@ -61,6 +61,8 @@ final class InboxCell: UITableViewCell {
     private let titleLabel = UILabel()
     private let timeLabel = UILabel()
     private let titleLine = UIStackView()
+    /// The title line and what's below it.
+    private let messageColumn = UIStackView()
     private static let iconSize: CGFloat = 24
     private let bodyLabel = UILabel()
     private let picture = UIImageView()
@@ -68,6 +70,9 @@ final class InboxCell: UITableViewCell {
     let optionsButton = InAppButton(type: .custom)
     /// The unread dot and the options button, level with the middle of the title's first line.
     private lazy var levelWithTitle = [dot, optionsButton].map { $0.centerYAnchor.constraint(equalTo: titleLabel.firstBaselineAnchor) }
+    /// The options button at the row's end, for a message read left to right or right to left.
+    private lazy var optionsOnRight = optionsButton.rightAnchor.constraint(equalTo: contentView.rightAnchor, constant: -4)
+    private lazy var optionsOnLeft = optionsButton.leftAnchor.constraint(equalTo: contentView.leftAnchor, constant: 4)
     private lazy var pictureRatio = picture.heightAnchor.constraint(equalTo: picture.widthAnchor, multiplier: 0.5)
     private var onButton: (KiroraInboxButtonType) -> Void = { _ in }
     private var onOptions: () -> Void = {}
@@ -101,12 +106,17 @@ final class InboxCell: UITableViewCell {
         optionsButton.onTap = { [weak self] in self?.onOptions() }
         optionsButton.layer.cornerRadius = 10
         for label in [titleLabel, timeLabel] { titleLine.addArrangedSubview(label) }
+        // Only this line leaves room for the options button: what's below has the full width.
+        // The button is 44 wide and 4 from the edge, with 4 before it; the row's margin gives 16.
+        titleLine.isLayoutMarginsRelativeArrangement = true
+        titleLine.insetsLayoutMarginsFromSafeArea = false
+        titleLine.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 36)
         arrangeTitle()
-        let words = UIStackView(arrangedSubviews: [titleLine, bodyLabel, picture, buttons])
-        words.axis = .vertical
-        words.spacing = 4
-        words.setCustomSpacing(12, after: bodyLabel)
-        words.setCustomSpacing(12, after: picture)
+        for view in [titleLine, bodyLabel, picture, buttons] { messageColumn.addArrangedSubview(view) }
+        messageColumn.axis = .vertical
+        messageColumn.spacing = 4
+        messageColumn.setCustomSpacing(12, after: bodyLabel)
+        messageColumn.setCustomSpacing(12, after: picture)
         // The dot, in a column of its own width.
         let markColumn = UIView()
         dot.translatesAutoresizingMaskIntoConstraints = false
@@ -117,30 +127,30 @@ final class InboxCell: UITableViewCell {
             dot.trailingAnchor.constraint(equalTo: markColumn.trailingAnchor),
             dot.bottomAnchor.constraint(lessThanOrEqualTo: markColumn.bottomAnchor),
         ])
-        let content = UIStackView(arrangedSubviews: [tile, words])
+        let content = UIStackView(arrangedSubviews: [tile, messageColumn])
         content.axis = .horizontal
         content.spacing = 12
         content.alignment = .top
         content.isLayoutMarginsRelativeArrangement = true
         content.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 0)
-        // Room for the options button. It's taller than the title's line, so it's placed over
-        // the row: inside this column, which has no height, it couldn't be tapped.
-        let optionsColumn = UIView()
+        // The options button is taller than the title's line, so it's placed over the row.
         optionsButton.translatesAutoresizingMaskIntoConstraints = false
-        let row = UIStackView(arrangedSubviews: [markColumn, content, optionsColumn])
+        let row = UIStackView(arrangedSubviews: [markColumn, content])
         row.axis = .horizontal
         row.spacing = 4
         row.alignment = .top
+        // Margins, not constraints: these turn round with the message's direction.
+        row.isLayoutMarginsRelativeArrangement = true
+        row.insetsLayoutMarginsFromSafeArea = false
+        row.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 16)
         row.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(row)
         contentView.addSubview(optionsButton)
         NSLayoutConstraint.activate([
             row.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 16),
             row.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -16),
-            row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 12),
-            row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -4),
-            optionsColumn.widthAnchor.constraint(equalToConstant: 44),
-            optionsButton.centerXAnchor.constraint(equalTo: optionsColumn.centerXAnchor),
+            row.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
         ] + levelWithTitle)
     }
 
@@ -173,6 +183,8 @@ final class InboxCell: UITableViewCell {
     private func direct(_ message: KiroraInboxMessage) {
         accessibilityLanguage = message.language
         contentView.direct(rightToLeft: message.rightToLeft)
+        (message.rightToLeft ? optionsOnRight : optionsOnLeft).isActive = false
+        (message.rightToLeft ? optionsOnLeft : optionsOnRight).isActive = true
         for label in [titleLabel, bodyLabel] { label.textAlignment = message.rightToLeft ? .right : .left }
     }
 
@@ -213,6 +225,8 @@ final class InboxCell: UITableViewCell {
             NSAttributedString(string: $0, attributes: [.paragraphStyle: lines, .baselineOffset: (lineHeight - bodyLabel.font.lineHeight) / 4])
         }
         bodyLabel.isHidden = message.body == nil
+        // With no body, a picture or button comes next: clear of the options button.
+        messageColumn.setCustomSpacing(message.body == nil ? 12 : 4, after: titleLine)
         bodyLabel.textColor = colors.muted
         timeLabel.textColor = colors.muted
         timeLabel.text = inboxTime(message.sentAt, language: message.language)
