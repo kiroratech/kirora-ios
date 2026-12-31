@@ -1,0 +1,27 @@
+{
+  "format": "1.0",
+  "messageId": "inbox-copy-1",
+  "dispatchId": "inbox-dispatch",
+  "revision": 1,
+  "priority": 0,
+  "expiresAt": "2027-03-01T00:00:00Z",
+  "language": "en",
+  "direction": "ltr",
+  "display": {
+    "mode": "inbox",
+    "title": "Your invoice is ready",
+    "body": "December's invoice is ready to download.",
+    "imageUrl": "https://cdn.example.com/invoice.png",
+    "actionUrl": "https://app.example.com/billing",
+    "buttons": [
+      {
+        "title": "View invoice",
+        "url": "https://app.example.com/billing/inv_1"
+      }
+    ],
+    "sentAt": "2026-12-17T09:30:00Z",
+    "iconUrl": "https://cdn.example.com/icons/bell-black.png",
+    "iconColor": "accent",
+    "iconBackgroundColor": "accentSoft"
+  }
+}

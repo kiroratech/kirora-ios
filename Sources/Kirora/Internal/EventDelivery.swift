@@ -161,6 +161,8 @@ actor EventDelivery {
             if batch.isEmpty { return }
             let outcome = await sendBatch(batch, as: user)
             switch outcome {
+            case .outdated:
+                continue
             case .split:
                 // Another refused event right after one: paced, as a refusal every event
                 // meets (a field Kirora no longer takes) would otherwise drop them all at once,
@@ -198,21 +200,30 @@ actor EventDelivery {
         /// The events sent, or refused for good; `refused`: one event a split isolated.
         case settled(Set<String>, refused: Bool = false)
         case split
+        /// Not sent: some of the batch was forgotten meanwhile, so it's read again.
+        case outdated
         case stop
     }
 
     private func sendBatch(_ batch: [QueuedEvent], as user: SignedInUser) async -> Outcome {
         let keys = Set(batch.map(\.idempotencyKey))
+        // Events forgotten while a fresh token was fetched never go, even if tracking consent
+        // was withdrawn and given again meanwhile.
+        let mayStillSend: @Sendable () -> Bool = { [queue, consentAllowed] in
+            consentAllowed() && queue.holds(keys, owner: user.subject)
+        }
         do {
             let sent = try await api.request(
                 "POST", "/events/batch",
                 // `sentAt` lets the server correct for the device's clock.
                 body: BatchBody(sentAt: isoTimestamp(now()), events: batch),
-                as: user
+                as: user, mayStillSend: mayStillSend
             )
             let settled = acknowledgedKeys(sent, batchKeys: keys)
             log.debug("Sent \(settled.count) events")
             return .settled(settled)
+        } catch is CancellationError where !Task.isCancelled {
+            return .outdated
         } catch {
             return classifyFailure(error, batchKeys: keys, as: user)
         }

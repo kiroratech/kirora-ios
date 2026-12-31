@@ -229,6 +229,32 @@ struct ConsentTests {
         #expect(before["context"]?["sessionId"]?.stringValue == aSession)
     }
 
+    /// A visit begun while a second identify() waits is A's once it fails: an event left
+    /// waiting in it leaves it if B adopts it.
+    @Test func anEventLeftByAFailedIdentifyLeavesTheVisitTheUserKept() async throws {
+        let app = TestApp()
+        let kirora = app.start(fetchUserToken: {
+            await sleep(seconds: 0.1)
+            throw TokenServerDown()
+        })
+        try await kirora.identify(userToken("A"))
+        app.clock.advance(31 * 60)
+        let signIn = Task { try await kirora.identify() }
+        #expect(await eventually { kirora.identity.capturingSubject == nil })
+        kirora.track("During")
+        await #expect(throws: UserTokenError.self) { try await signIn.value }
+        kirora.track("After")
+        await kirora.flush()
+        try await kirora.identify(userToken("B"))
+        await kirora.flush()
+        let events = app.server.batches.flatMap(\.events)
+        let after = try #require(events.first { $0["name"] == .string("After") })
+        let during = try #require(events.first { $0["name"] == .string("During") })
+        #expect(app.server.eventNames(sentAs: "B").contains("During"))
+        #expect(after["context"]?["sessionId"]?.stringValue != nil)
+        #expect(during["context"]?["sessionId"] == nil)
+    }
+
     /// As with a `beforeSend`, whose events are queued once it returns: a sign-in meanwhile
     /// adopts them straight away, and the same rule applies.
     @Test func anEventHeldByBeforeSendLeavesTheLastUsersVisitToo() async throws {

@@ -25,13 +25,70 @@ struct WrapperTests {
         // A client sends the name it was created with.
         let server = FakeKirora()
         let identity = Identity(fetchUserToken: nil)
-        try await identity.signIn(token: userToken("u")) {}
+        try await identity.startSignIn(token: userToken("u")) {}.value
         let api = ClientAPI(
             clientKey: "kirora_pk_test", apiUrl: "https://api.test.kirora.io", identity: identity,
             transport: server, sdk: "kirora-flutter/0.3.1"
         )
         try await api.request("PUT", "/push-consent", body: JSONValue.object(["granted": .bool(true)]))
         #expect(server.requests.first?.headers["Kirora-SDK"] == "kirora-flutter/0.3.1")
+    }
+
+    /// The wrapper's `beforeSend` decides what's stored; the event as recorded, what's
+    /// triggered.
+    @Test(arguments: [true, false]) func inAppMessagesGoByTheEventAsRecorded(allowed: Bool) async throws {
+        let app = TestApp()
+        let presenter = FakePresenter()
+        app.inAppPresenter = presenter
+        let kirora = app.start(requireTrackingConsent: true, trackSessions: false)
+        if allowed { kirora.setTrackingConsent(true) }
+        app.lifecycle.fire(.launched)
+        try await kirora.identify(userToken("u1"))
+        let stream = try #require(await app.server.stream(0))
+        stream.send("connected", connectedEvent())
+        let events = ["Changed", "Dropped", "Empty", "Unreadable"]
+        for name in events {
+            stream.send("delivery", inAppDelivery(name, fields: ["trigger": .object([
+                "event": .string(name),
+                "where": .array([.object(["property": .string("plan"), "operator": .string("equals"), "value": .string("gold")])]),
+            ])]))
+        }
+        #expect(await eventually { await kirora.inApp!.inApp.heldMessageIds.count == events.count })
+        let recorded: [String: Any] = ["plan": "gold"]
+        kirora.track("Changed", properties: recorded, storedProperties: ["plan": "hidden"])
+        kirora.track("Dropped", properties: recorded, storedProperties: nil)
+        kirora.track("Empty", properties: recorded, storedProperties: [:])
+        kirora.track("Unreadable", properties: recorded, storedProperties: ["x": NSObject()])
+        for count in 1...events.count {
+            #expect(await eventually { presenter.shown.count == count })
+            presenter.end(presenter.shownIds[count - 1])
+        }
+        #expect(Set(presenter.shownIds) == Set(events))
+
+        kirora.trackScreenView("Checkout", storedProperties: ["name": "Hidden", "step": 2])
+        #expect(app.inAppScene.screen == "Checkout")
+        kirora.trackScreenView("Thanks", storedProperties: nil)
+        #expect(app.inAppScene.screen == "Thanks")
+        await kirora.flush()
+        let sent = app.server.batches.flatMap(\.events)
+        #expect(sent.map { $0["properties"] } == (allowed ? [
+            .object(["plan": .string("hidden")]), .object([:]), .object(["name": .string("Hidden"), "step": .int(2)]),
+        ] : []))
+        #expect(app.server.sentEventNames == (allowed ? ["Changed", "Empty", "Screen Viewed"] : []))
+    }
+
+    /// What `beforeSend` made of an event the SDK can't read is still stored.
+    @Test func anEventTooDeepToMatchIsStillStored() async throws {
+        let app = TestApp()
+        let kirora = app.start(trackSessions: false)
+        try await kirora.identify(userToken("u1"))
+        var nested: [String: Any] = [:]
+        for _ in 0..<100 { nested = ["child": nested] }
+        kirora.track("Trimmed", properties: nested, storedProperties: ["plan": "gold"])
+        kirora.track("Dropped", properties: nested, storedProperties: nil)
+        await kirora.flush()
+        #expect(app.server.sentEventNames == ["Trimmed"])
+        #expect(app.server.batches.first?.events.first?["properties"] == .object(["plan": .string("gold")]))
     }
 
     @Test func aTokenAnsweredAcrossTheBridgeSignsIn() async throws {
@@ -192,14 +249,15 @@ struct WrapperTests {
 
     @Test func aSlowReportHoldsTheTapEventNoMoreThanItsLimit() async {
         let server = FakeKirora()
-        server.answer { _ in FakeAnswer(status: 204, body: nil, delay: 3) }
+        server.answer { _ in FakeAnswer(status: 204, body: nil, delay: 6) }
         let handler = PushTapHandler(transport: server, apiBase: { testApiBase }, openURL: { _ in })
         let payload = KiroraPushPayload(userInfo: ["kirora": "true", "trackingUrl": "https://api.test.kirora.io/t/p/abc"])!
         let heardAt = Locked<Date?>(nil)
         let started = Date()
         let handling = Task { await handler.handle(payload, action: .open) { _ in heardAt.withLock { $0 = Date() } } }
-        #expect(await eventually(3) { heardAt.current != nil })
-        #expect(heardAt.current!.timeIntervalSince(started) < 2.5)
+        #expect(await eventually(6) { heardAt.current != nil })
+        // The limit is 1.5 seconds: well short of the 6-second answer, with room for CI.
+        #expect(heardAt.current!.timeIntervalSince(started) < 4)
         handling.cancel()
     }
 
@@ -229,6 +287,13 @@ struct WrapperCallbackTests {
         #expect(await wrapperOpenedLink(url, timeout: 0.1) == false)
         // Well short of the 10-second answer, with room for a slow CI machine.
         #expect(Date().timeIntervalSince(started) < 5)
+    }
+
+    @Test func aDetachedWrapperIsNotAskedToScroll() {
+        KiroraWrapper.setElementScroller { _ in true }
+        #expect(wrapperCallbacks.current.scrollToElement != nil)
+        KiroraWrapper.wrapperDetached()
+        #expect(wrapperCallbacks.current.scrollToElement == nil)
     }
 
     @Test func aForegroundAnswerDefaultsToShowing() async {

@@ -1,0 +1,63 @@
+[
+  {
+    "case": "required",
+    "component": {
+      "type": "text",
+      "text": "Hello"
+    }
+  },
+  {
+    "case": "every-property",
+    "component": {
+      "type": "text",
+      "variant": "caption",
+      "textColor": "accent",
+      "fontFamily": "Inter",
+      "align": "end",
+      "maxLines": 2,
+      "spans": [
+        {
+          "text": "Read the "
+        },
+        {
+          "text": "terms",
+          "bold": true,
+          "italic": true,
+          "textColor": "text",
+          "actions": [
+            {
+              "type": "openUrl",
+              "url": "https://example.com/terms"
+            }
+          ]
+        }
+      ],
+      "id": "terms_text"
+    }
+  },
+  {
+    "case": "variant-title",
+    "component": {
+      "type": "text",
+      "variant": "title",
+      "text": "New sign-in to your account"
+    }
+  },
+  {
+    "case": "variant-line-through",
+    "component": {
+      "type": "text",
+      "text": "Add your phone number",
+      "textDecoration": "lineThrough",
+      "textColor": "#59616F"
+    }
+  },
+  {
+    "case": "variant-semibold",
+    "component": {
+      "type": "text",
+      "text": "Choose a plan",
+      "fontWeight": "semibold"
+    }
+  }
+]

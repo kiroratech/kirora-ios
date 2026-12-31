@@ -224,23 +224,42 @@ struct PushRegistrationTests {
         let app = TestApp()
         app.logoutWait = 0.2
         let asked = Locked(false)
+        // The token is held until the test lets it go (or 5 seconds pass), so a logout that
+        // waited for it would only return once it was given.
+        let release = Locked(false), given = Locked(false)
         let kirora = app.start(fetchUserToken: {
             asked.withLock { $0 = true }
-            try await Task.sleep(nanoseconds: 1_000_000_000)
+            _ = await eventually(5) { release.current }
+            given.withLock { $0 = true }
             return userToken("late")
         })
         try await kirora.identify(userToken("user-1"))
         let pending = Task { try? await kirora.identify() }
         #expect(await eventually { asked.current })
-        let started = Date()
         await kirora.logout()
-        #expect(Date().timeIntervalSince(started) < 0.6)
+        #expect(!given.current)
         // The late token signs no one in.
+        release.withLock { $0 = true }
         await pending.value
         kirora.track("After Logout")
         await kirora.flush()
         await settle()
         #expect(!app.server.sentEventNames.contains("After Logout"))
+    }
+
+    /// A Wi-Fi sign-in page answers in Kirora's place: its refusals have no code.
+    @Test(arguments: [400, 403]) func aDetachRefusedByAWiFiPageIsRetried(status: Int) async throws {
+        let app = TestApp()
+        let kirora = app.start(push: .enabled)
+        try await kirora.identify(userToken("user-1"))
+        let refused = Locked(false)
+        app.server.answer { request in
+            guard request.method == "DELETE", !refused.current else { return nil }
+            refused.withLock { $0 = true }
+            return FakeAnswer(status: status, body: nil)
+        }
+        await kirora.logout()
+        #expect(await eventually { app.server.requests.filter { $0.method == "DELETE" }.count == 2 })
     }
 
     @Test func aDestroyStopsTheDetachRetries() async throws {
@@ -250,6 +269,8 @@ struct PushRegistrationTests {
         app.server.answer { $0.method == "DELETE" ? .networkError : nil }
         await kirora.logout()
         kirora.destroy()
+        // One already under way still lands.
+        await settle(0.1)
         let deletes = app.server.requests.filter { $0.method == "DELETE" }.count
         await settle(0.4)
         #expect(app.server.requests.filter { $0.method == "DELETE" }.count == deletes)
@@ -282,9 +303,11 @@ struct PushRegistrationTests {
         #expect(app.server.requests.filter { $0.method == "DELETE" }.allSatisfy { subjectOf($0.token ?? "") == "user-1" })
         // Kirora scopes it to user-1, so it's harmless once it lands: the device stays user-2's.
         online.withLock { $0 = true }
-        await settle(0.4)
+        // One made since then lands, and none follows it.
+        let offline = app.server.requests.filter { $0.method == "DELETE" }.count
+        #expect(await eventually { app.server.requests.filter { $0.method == "DELETE" }.count > offline })
         let landed = app.server.requests.filter { $0.method == "DELETE" }.count
-        await settle(0.3)
+        await settle(0.4)
         #expect(app.server.requests.filter { $0.method == "DELETE" }.count == landed)
         #expect(await kirora.getPushStatus() == .enabled)
     }

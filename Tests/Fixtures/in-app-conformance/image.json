@@ -1,0 +1,69 @@
+[
+  {
+    "case": "required",
+    "component": {
+      "type": "image",
+      "src": "https://cdn.example.com/photo.png",
+      "width": 1200,
+      "height": 600,
+      "alt": "A team at work"
+    }
+  },
+  {
+    "case": "every-property",
+    "component": {
+      "type": "image",
+      "id": "hero",
+      "src": "https://cdn.example.com/photo.png",
+      "darkSrc": "https://cdn.example.com/photo-dark.png",
+      "width": 1200,
+      "height": 600,
+      "displayWidth": 200,
+      "displayHeight": 120,
+      "fit": "contain",
+      "borderRadius": 8,
+      "alt": "A team at work",
+      "actions": [
+        {
+          "type": "openUrl",
+          "url": "https://example.com"
+        }
+      ]
+    }
+  },
+  {
+    "case": "variant-decorative",
+    "component": {
+      "type": "image",
+      "src": "https://cdn.example.com/pattern.png",
+      "width": 64,
+      "height": 64,
+      "displayWidth": 32,
+      "decorative": true
+    }
+  },
+  {
+    "case": "variant-tinted-icon",
+    "component": {
+      "type": "image",
+      "src": "https://cdn.example.com/icons/gift-black.png",
+      "width": 144,
+      "height": 144,
+      "displayWidth": 32,
+      "tintColor": "accent",
+      "decorative": true
+    }
+  },
+  {
+    "case": "variant-aligned",
+    "component": {
+      "type": "image",
+      "src": "https://cdn.example.com/badge.png",
+      "width": 240,
+      "height": 240,
+      "displayWidth": 80,
+      "align": "end",
+      "alt": "Gold badge"
+    }
+  }
+]

@@ -1,0 +1,127 @@
+{
+  "format": "1.0",
+  "messageId": "nps-survey-copy-1",
+  "dispatchId": "nps-survey",
+  "revision": 2,
+  "priority": 1734400000001,
+  "expiresAt": "2026-12-31T00:00:00Z",
+  "language": "pt-BR",
+  "direction": "ltr",
+  "display": { "mode": "banner", "position": "bottomEnd" },
+  "theme": {
+    "colors": {
+      "background": { "light": "#FFFFFF", "dark": "#1C1C1E" },
+      "text": { "light": "#111111", "dark": "#F2F2F2" },
+      "accent": { "light": "#2950D9", "dark": "#7C9BFF" },
+      "buttonText": { "light": "#FFFFFF", "dark": "#0B0B0B" },
+      "muted": { "light": "#F4F4F5", "dark": "#2C2C2E" }
+    }
+  },
+  "trigger": {
+    "event": "order_completed",
+    "where": [{ "property": "total", "operator": "gte", "value": 100 }]
+  },
+  "steps": [
+    {
+      "id": "score",
+      "root": {
+        "type": "column",
+        "gap": 12,
+        "padding": 16,
+        "children": [
+          {
+            "type": "choicePicker",
+            "questionId": "nps",
+            "label": "How likely are you to recommend us?",
+            "showLabel": true,
+            "displayStyle": "scale",
+            "required": true,
+            "options": [
+              { "value": 0, "label": "0" },
+              { "value": 1, "label": "1" },
+              { "value": 2, "label": "2" },
+              { "value": 3, "label": "3" },
+              { "value": 4, "label": "4" },
+              { "value": 5, "label": "5" },
+              { "value": 6, "label": "6" },
+              { "value": 7, "label": "7" },
+              { "value": 8, "label": "8" },
+              { "value": 9, "label": "9" },
+              { "value": 10, "label": "10" }
+            ]
+          },
+          {
+            "type": "button",
+            "id": "next",
+            "text": "Next",
+            "actions": [
+              {
+                "type": "goToStep",
+                "stepId": "improve",
+                "branches": [
+                  {
+                    "when": { "questionId": "nps", "operator": "gte", "value": 9 },
+                    "stepId": "love"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "love",
+      "root": {
+        "type": "column",
+        "padding": 16,
+        "backgroundColor": "muted",
+        "children": [
+          { "type": "text", "variant": "heading", "text": "Thank you!" },
+          {
+            "type": "button",
+            "id": "done-love",
+            "text": "Done",
+            "actions": [{ "type": "submit" }, { "type": "dismiss" }]
+          }
+        ]
+      }
+    },
+    {
+      "id": "improve",
+      "root": {
+        "type": "column",
+        "gap": 12,
+        "padding": 16,
+        "children": [
+          {
+            "type": "textField",
+            "questionId": "why",
+            "label": "What could we do better?",
+            "showLabel": true,
+            "lines": 3,
+            "maxLength": 500
+          },
+          {
+            "type": "checkbox",
+            "questionId": "contact_ok",
+            "label": "You can contact me about this"
+          },
+          {
+            "type": "button",
+            "id": "back",
+            "variant": "link",
+            "text": "Back",
+            "actions": [{ "type": "back" }]
+          },
+          {
+            "type": "button",
+            "id": "send",
+            "text": "Send",
+            "actions": [{ "type": "submit" }, { "type": "dismiss" }]
+          }
+        ]
+      }
+    }
+  ]
+}

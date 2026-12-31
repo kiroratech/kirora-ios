@@ -1,0 +1,248 @@
+[
+  {
+    "case": "required",
+    "component": {
+      "type": "choicePicker",
+      "questionId": "topic",
+      "label": "Topic",
+      "showLabel": true,
+      "options": [
+        {
+          "value": "a",
+          "label": "Pricing"
+        },
+        {
+          "value": "b",
+          "label": "Setup"
+        }
+      ]
+    }
+  },
+  {
+    "case": "every-property",
+    "component": {
+      "type": "choicePicker",
+      "questionId": "issues",
+      "label": "What went wrong?",
+      "displayStyle": "chips",
+      "multiple": true,
+      "minSelections": 1,
+      "maxSelections": 2,
+      "required": true,
+      "requiredMessage": "Choose at least one",
+      "invalidMessage": "Choose one or two",
+      "options": [
+        {
+          "value": "app",
+          "label": "The app"
+        },
+        {
+          "value": "price",
+          "label": "The price"
+        },
+        {
+          "value": "support",
+          "label": "Support"
+        }
+      ],
+      "showLabel": true
+    }
+  },
+  {
+    "case": "variant-stars",
+    "component": {
+      "type": "choicePicker",
+      "questionId": "rating",
+      "label": "Rate your order",
+      "showLabel": true,
+      "displayStyle": "stars",
+      "options": [
+        {
+          "value": 1,
+          "label": "1 star"
+        },
+        {
+          "value": 2,
+          "label": "2 stars"
+        },
+        {
+          "value": 3,
+          "label": "3 stars"
+        },
+        {
+          "value": 4,
+          "label": "4 stars"
+        },
+        {
+          "value": 5,
+          "label": "5 stars"
+        }
+      ]
+    }
+  },
+  {
+    "case": "variant-scale-labels",
+    "component": {
+      "type": "choicePicker",
+      "questionId": "recommend",
+      "label": "How likely are you to recommend us?",
+      "showLabel": true,
+      "displayStyle": "scale",
+      "minLabel": "Not likely",
+      "maxLabel": "Very likely",
+      "submitOnChoose": true,
+      "options": [
+        {
+          "value": 0,
+          "label": "0"
+        },
+        {
+          "value": 1,
+          "label": "1"
+        },
+        {
+          "value": 2,
+          "label": "2"
+        },
+        {
+          "value": 3,
+          "label": "3"
+        },
+        {
+          "value": 4,
+          "label": "4"
+        },
+        {
+          "value": 5,
+          "label": "5"
+        },
+        {
+          "value": 6,
+          "label": "6"
+        },
+        {
+          "value": 7,
+          "label": "7"
+        },
+        {
+          "value": 8,
+          "label": "8"
+        },
+        {
+          "value": 9,
+          "label": "9"
+        },
+        {
+          "value": 10,
+          "label": "10"
+        }
+      ]
+    }
+  },
+  {
+    "case": "variant-emoji-3",
+    "component": {
+      "type": "choicePicker",
+      "questionId": "mood",
+      "label": "How was setup?",
+      "showLabel": true,
+      "displayStyle": "emoji",
+      "options": [
+        {
+          "value": 1,
+          "label": "Hard"
+        },
+        {
+          "value": 2,
+          "label": "Fine"
+        },
+        {
+          "value": 3,
+          "label": "Easy"
+        }
+      ]
+    }
+  },
+  {
+    "case": "variant-emoji-5",
+    "component": {
+      "type": "choicePicker",
+      "questionId": "feeling",
+      "label": "How do you feel about the new reports?",
+      "showLabel": true,
+      "displayStyle": "emoji",
+      "options": [
+        {
+          "value": 1,
+          "label": "Very unhappy"
+        },
+        {
+          "value": 2,
+          "label": "Unhappy"
+        },
+        {
+          "value": 3,
+          "label": "Neutral"
+        },
+        {
+          "value": 4,
+          "label": "Happy"
+        },
+        {
+          "value": 5,
+          "label": "Very happy"
+        }
+      ]
+    }
+  },
+  {
+    "case": "variant-other",
+    "component": {
+      "type": "choicePicker",
+      "questionId": "source",
+      "label": "Where did you hear about us?",
+      "showLabel": true,
+      "displayStyle": "list",
+      "options": [
+        {
+          "value": "search",
+          "label": "Search"
+        },
+        {
+          "value": "friend",
+          "label": "A friend"
+        },
+        {
+          "value": "other",
+          "label": "Other",
+          "text": {
+            "questionId": "source_other",
+            "placeholder": "Tell us where",
+            "maxLength": 200
+          }
+        }
+      ]
+    }
+  },
+  {
+    "case": "variant-detail",
+    "component": {
+      "type": "choicePicker",
+      "questionId": "plan",
+      "label": "Plan",
+      "options": [
+        {
+          "value": "plus",
+          "label": "Plus",
+          "detail": "$96 / year"
+        },
+        {
+          "value": "pro",
+          "label": "Pro",
+          "detail": "$192 / year"
+        }
+      ],
+      "required": true
+    }
+  }
+]

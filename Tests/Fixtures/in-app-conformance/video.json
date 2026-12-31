@@ -1,0 +1,42 @@
+[
+  {
+    "case": "required",
+    "component": {
+      "type": "video",
+      "id": "tour",
+      "src": "https://cdn.example.com/tour.mp4",
+      "poster": "https://cdn.example.com/tour.png",
+      "label": "A short tour",
+      "width": 1280,
+      "height": 720
+    }
+  },
+  {
+    "case": "every-property",
+    "component": {
+      "type": "video",
+      "id": "tour_full",
+      "src": "https://cdn.example.com/tour.mp4",
+      "poster": "https://cdn.example.com/tour.png",
+      "label": "A short tour",
+      "width": 1280,
+      "height": 720,
+      "displayWidth": 240,
+      "borderRadius": 12,
+      "autoplay": true,
+      "loop": true
+    }
+  },
+  {
+    "case": "variant-youtube",
+    "component": {
+      "type": "video",
+      "id": "tour_youtube",
+      "src": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+      "poster": "https://cdn.example.com/tour.png",
+      "label": "A short tour",
+      "width": 1280,
+      "height": 720
+    }
+  }
+]

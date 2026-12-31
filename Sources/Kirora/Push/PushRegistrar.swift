@@ -113,7 +113,7 @@ struct PushRegistrationRecord: Codable, Equatable {
     /// `granted`, or `denied` once a revoked permission was reported.
     var permission: String
     /// From Kirora's answer to the last successful `PUT /devices`: a denial report and a
-    /// detachment name it.
+    /// detachment name it. Nil for one saved at a logout before the answer came.
     var lastSeenAt: String?
     /// When (epoch ms) it was registered.
     var at: Int64
@@ -134,6 +134,13 @@ struct PushRegistrationRecord: Codable, Equatable {
     /// token held: a sign-out after a relaunch, before `identify()`, or a detachment retried
     /// after one.
     var deviceSecret: String
+
+    /// Begins its detachment, unless it has begun.
+    mutating func markDetaching() {
+        guard !detaching else { return }
+        detaching = true
+        detachingSince = epochMs(Date())
+    }
 }
 
 /// Re-register at most daily for the same user, token and configuration.
@@ -141,6 +148,9 @@ private let registrationRefresh: Double = 24 * 60 * 60
 let apnsTokenKind = "apns_token"
 let fcmTokenKind = "fcm_token"
 let firebaseInstallationIdKind = "firebase_installation_id"
+
+/// How long a registration waits for a detachment left by the last run.
+private let resumedDetachmentWait: Double = 5
 
 /// How long to wait for iOS to give the APNs token.
 private let tokenWait: Double = 10
@@ -165,7 +175,8 @@ private final class Cleanup: @unchecked Sendable {
     let deviceSecret: String
     let installationId: String
     /// The `lastSeenAt` of the registration being undone; nil makes the detach unconditional.
-    /// Kirora answers every registration with one, so it's nil only if an answer lacked it.
+    /// Kirora answers every registration with one, so it's nil only for a registration whose
+    /// answer never came (the app closed during a logout) or lacked it.
     /// The device's own registration time isn't used instead: with its clock behind
     /// Kirora's, the detach would be refused (409) and the signed-out user's pushes would
     /// keep arriving.
@@ -216,8 +227,12 @@ final class PushRegistrar: @unchecked Sendable {
     private let onDetached: @Sendable () -> Void
     /// The record as last saved, read once.
     private let cachedRecord = Locked<PushRegistrationRecord??>(nil)
-    /// A detachment began in this run: one found pending at launch is then this run's, not
-    /// one left from the last.
+    /// The registration sent to Kirora and not answered yet, which may already count there.
+    /// Changed and read only under `cachedRecord`'s lock, so a logout finds either this or
+    /// the record saved for it.
+    private let unansweredRegistration = Locked<PushRegistrationRecord?>(nil)
+    /// A logout or detachment began in this run, or the one left from the last run was
+    /// tried: ``resumeDetachment()`` has nothing more to do.
     private let detachedThisRun = Locked(false)
     /// The user whose latest registration failed, for ``status()``.
     private let failedFor = Locked<SignedInUser?>(nil)
@@ -314,23 +329,31 @@ final class PushRegistrar: @unchecked Sendable {
         case .notDetermined: return .unanswered
         case .authorized: break
         }
-        await turns.done()
+        await turns.latest?.value
         return currentRegistration != nil ? .enabled : .disabled
     }
 
-    /// The device's own push choice, kept on the device for whoever signs in. Off detaches
-    /// it from the user signed in now (retried as logout's is); on registers it again if
-    /// permission is already granted, never prompting.
-    func setEnabled(_ enabled: Bool) async {
+    /// Saves the device's own push choice, kept on the device for whoever signs in, before
+    /// it returns. ``followChoice()`` then does what it says.
+    func choose(_ enabled: Bool) {
         guard self.enabled else { return }
-        if enabled {
-            store.set(nil, for: StorageKeys.pushDisabled)
-            do { try await register() } catch { log.error("Push registration failed", error) }
-            return
-        }
-        store.set("1", for: StorageKeys.pushDisabled)
-        await detach(as: identity.user)
+        store.set(enabled ? nil : "1", for: StorageKeys.pushDisabled)
     }
+
+    /// Does what the latest choice says: of several made quickly, the last one wins. Off
+    /// detaches the device (retried as logout's is); on registers it again if permission is
+    /// already granted, never prompting.
+    func followChoice() async {
+        guard enabled else { return }
+        guard !isDisabled else { return await detachTurnedOff() }
+        do { try await register() } catch { log.error("Push registration failed", error) }
+    }
+
+    /// Detaches the device while its push is turned off, whoever's its registration is.
+    private func detachTurnedOff() async { await detach(as: nil, turnedOff: true) }
+
+    /// Push was turned off, but the app closed before the detachment began.
+    private var isTurnedOffStillAttached: Bool { isDisabled && record?.detaching == false }
 
     private var isDisabled: Bool { store.string(StorageKeys.pushDisabled) != nil }
 
@@ -357,8 +380,15 @@ final class PushRegistrar: @unchecked Sendable {
             log.debug("Push registration waits until the device's storage can be read")
             return
         }
-        guard !isDisabled else { return }
+        guard !isDisabled else {
+            if isTurnedOffStillAttached { await detachTurnedOff() }
+            return
+        }
+        // A logout the last run began comes first.
+        await resumeDetachment()
         try await oneAtATime {
+            // Turned off while it waited its turn.
+            guard !self.isDisabled else { return }
             do {
                 try await self.register(as: user)
                 self.failedFor.withLock { if $0 === user { $0 = nil } }
@@ -366,6 +396,23 @@ final class PushRegistrar: @unchecked Sendable {
                 self.failedFor.withLock { $0 = user }
                 throw error
             }
+        }
+    }
+
+    /// A logout begins: saves that the device is to be detached, before the logout waits for
+    /// anything, so if the app closes meanwhile the next launch detaches it.
+    /// ``detach(as:deadline:turnedOff:)`` does it once the logout gets there. With nobody
+    /// signed in yet, the last registration is marked, whoever's it is; with someone signed
+    /// in, only theirs. One Kirora hasn't answered yet is saved now, to be detached too.
+    func markDetaching(for logout: Identity.Logout) {
+        guard !isStopped else { return }
+        detachedThisRun.withLock { $0 = true }
+        changeRecord { record in
+            if let unanswered = unansweredRegistration.current, unanswered.userSubject == logout.user?.subject {
+                record = unanswered
+            }
+            guard logout.user == nil || logout.user?.subject == record?.userSubject else { return }
+            record?.markDetaching()
         }
     }
 
@@ -385,37 +432,52 @@ final class PushRegistrar: @unchecked Sendable {
     /// registration, whoever's it is, by its device secret, the only way without the user's
     /// token; not that of whoever has signed in by the time it's read (an identify() during
     /// the logout). A token Kirora refused goes by the secret too.
-    func detach(as user: SignedInUser?, deadline: Date? = nil) async {
+    ///
+    /// `turnedOff`: for `setPushEnabled(false)`, the registration whoever's it is, as the user
+    /// signed in when it's theirs, unless push is back on by its turn.
+    func detach(as user: SignedInUser?, deadline: Date? = nil, turnedOff: Bool = false) async {
         guard !isStopped else { return }
         try? await oneAtATime {
             guard !self.isStopped, var record = self.record else { return }
-            // As `user`, only theirs; by the secret, not that of whoever is signed in now.
-            let isTheirs = user.map { $0.subject == record.userSubject }
-                ?? (record.userSubject != self.identity.user?.subject)
-            guard isTheirs else { return }
+            var user = user
+            if turnedOff {
+                guard self.isDisabled else { return }
+                user = self.identity.user.flatMap { $0.subject == record.userSubject ? $0 : nil }
+            } else {
+                // As `user`, only theirs; by the secret, not that of whoever is signed in now.
+                let isTheirs = user.map { $0.subject == record.userSubject }
+                    ?? (record.userSubject != self.identity.user?.subject)
+                if !isTheirs {
+                    // Marked as the logout began, before it was known who was signing in.
+                    guard record.isResumable else { return }
+                    user = nil
+                }
+            }
             self.detachedThisRun.withLock { $0 = true }
             // No longer counts as registered; kept until Kirora confirms.
-            if !record.detaching {
-                record.detaching = true
-                record.detachingSince = epochMs(Date())
-                self.save(record)
-            }
+            record.markDetaching()
+            self.save(record)
             await self.attemptInTurn(self.cleanup(of: record, as: user), deadline: deadline)
         }
     }
 
     /// A detachment left pending when the app last ended, retried with its device secret
-    /// until a day after it began. At launch, once the device's storage can be read.
+    /// until a day after it began; or one push was turned off for that never began. At
+    /// launch, once the device's storage can be read, or before a registration if that's
+    /// sooner. Tried once, for 5 seconds at most, then in the background.
     func resumeDetachment() async {
-        guard enabled, !isStopped, store.isReadable(), record?.isResumable == true else { return }
+        guard enabled, !isStopped, store.isReadable() else { return }
+        if isTurnedOffStillAttached { return await detachTurnedOff() }
+        guard record?.isResumable == true else { return }
         try? await oneAtATime {
             guard !self.detachedThisRun.current, let record = self.record, record.isResumable else { return }
+            self.detachedThisRun.withLock { $0 = true }
             let cleanup = self.cleanup(of: record, as: nil)
             guard Date() < cleanup.giveUpAt else {
                 self.finish(cleanup, confirmed: false)
                 return
             }
-            await self.attemptInTurn(cleanup, deadline: nil)
+            await self.attemptInTurn(cleanup, deadline: Date().addingTimeInterval(resumedDetachmentWait))
         }
     }
 
@@ -439,6 +501,17 @@ final class PushRegistrar: @unchecked Sendable {
             )
             state.pending[ObjectIdentifier(cleanup)] = cleanup
             return cleanup
+        }
+    }
+
+    /// A registration starts: a detachment that names no `lastSeenAt` would undo it, whoever
+    /// it's for, so it's retried no more. The registration moves the device to its user.
+    private func dropUnconditionalDetachments() {
+        cleanups.withLock { state in
+            for (id, cleanup) in state.pending where cleanup.lastSeenAt == nil {
+                cleanup.retry?.cancel()
+                state.pending[id] = nil
+            }
         }
     }
 
@@ -514,7 +587,7 @@ final class PushRegistrar: @unchecked Sendable {
             log.debug("Detaching with the device's secret: Kirora refused the user's token")
             cleanups.withLock { _ in cleanup.user = nil }
             await attemptInTurn(cleanup, deadline: deadline)
-        } catch let error as KiroraApiError where !error.isRetryable {
+        } catch let error as KiroraApiError where !error.mayPass {
             // Refused for good (e.g. the token, with no fresh one to be had). Kirora may
             // still have the device, so its record, and id, are kept.
             log.error("Couldn't detach this device from the user's pushes", error)
@@ -617,15 +690,20 @@ final class PushRegistrar: @unchecked Sendable {
         body["targetKind"] = .string(target.kind)
         body["permission"] = .string("granted")
         body["target"] = .string(target.token)
-        let answer = try await api.request("PUT", "/devices/\(installationId)", body: JSONValue.object(body), as: user)
-        // Saved even if the user changed meanwhile: it records who Kirora now has, so the
-        // next user's registration (queued behind this one) isn't skipped as fresh.
-        save(PushRegistrationRecord(
+        var registration = PushRegistrationRecord(
             userSubject: user.subject, config: config, token: target.token, targetKind: target.kind,
             pushAppId: pushApp.pushAppId, permission: "granted",
-            lastSeenAt: answer?["lastSeenAt"]?.stringValue, at: epochMs(now()), installationId: installationId,
-            deviceSecret: deviceSecret
-        ))
+            lastSeenAt: nil, at: epochMs(now()), installationId: installationId, deviceSecret: deviceSecret
+        )
+        dropUnconditionalDetachments()
+        setUnansweredRegistration(registration)
+        defer { setUnansweredRegistration(nil) }
+        let answer = try await api.request("PUT", "/devices/\(installationId)", body: JSONValue.object(body), as: user)
+        registration.lastSeenAt = answer?["lastSeenAt"]?.stringValue
+        registration.at = epochMs(now())
+        // Saved even if the user changed meanwhile: it records who Kirora now has, so the
+        // next user's registration (queued behind this one) isn't skipped as fresh.
+        saveRegistration(registration, of: user)
         log.debug("Registered this device for push")
     }
 
@@ -663,7 +741,7 @@ final class PushRegistrar: @unchecked Sendable {
         record.detaching = false
         record.detachingSince = nil
         record.at = epochMs(now())
-        save(record)
+        saveRegistration(record, of: user)
     }
 
     /// Asks Kirora which push app to use. Nil, logged, if none is set up.
@@ -706,10 +784,29 @@ final class PushRegistrar: @unchecked Sendable {
         }
     }
 
-    private func save(_ record: PushRegistrationRecord?) {
+    private func save(_ record: PushRegistrationRecord?) { changeRecord { $0 = record } }
+
+    /// Saves what Kirora now has for `user`: to be detached, if a logout began meanwhile.
+    private func saveRegistration(_ registration: PushRegistrationRecord, of user: SignedInUser) {
+        changeRecord { record in
+            unansweredRegistration.withLock { $0 = nil }
+            record = registration
+            if identity.isLeaving(user) { record?.markDetaching() }
+        }
+    }
+
+    private func setUnansweredRegistration(_ registration: PushRegistrationRecord?) {
+        cachedRecord.withLock { _ in unansweredRegistration.withLock { $0 = registration } }
+    }
+
+    /// Changes the record and saves it, in one step.
+    private func changeRecord(_ change: (inout PushRegistrationRecord?) -> Void) {
         cachedRecord.withLock { cached in
+            let before = cached ?? store.json(PushRegistrationRecord.self, recordKey)
+            var record = before
+            change(&record)
             cached = .some(record)
-            store.setJSON(record, for: recordKey)
+            if record != before { store.setJSON(record, for: recordKey) }
         }
     }
 

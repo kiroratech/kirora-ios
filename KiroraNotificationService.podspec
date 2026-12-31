@@ -3,7 +3,7 @@
 # The version matches Kirora.podspec and the SDK's `sdkVersion`.
 Pod::Spec.new do |s|
   s.name             = 'KiroraNotificationService'
-  s.version          = '0.1.0'
+  s.version          = '0.2.0-beta.1'
   s.summary          = 'Kirora delivery reports and images for an iOS Notification Service Extension.'
   s.homepage         = 'https://github.com/kiroratech/kirora-ios'
   s.license          = { :type => 'MIT', :file => 'LICENSE' }

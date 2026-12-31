@@ -1,0 +1,115 @@
+[
+  {
+    "case": "required",
+    "component": {
+      "type": "column",
+      "children": [
+        {
+          "type": "text",
+          "text": "Top"
+        },
+        {
+          "type": "text",
+          "text": "Bottom"
+        }
+      ]
+    }
+  },
+  {
+    "case": "every-property",
+    "component": {
+      "type": "column",
+      "id": "card",
+      "children": [
+        {
+          "type": "text",
+          "variant": "heading",
+          "text": "Card"
+        },
+        {
+          "type": "text",
+          "text": "Body"
+        }
+      ],
+      "gap": 8,
+      "align": "start",
+      "justify": "center",
+      "padding": 16,
+      "width": 240,
+      "height": "fit",
+      "backgroundColor": "background",
+      "borderColor": "text",
+      "borderRadius": 16
+    }
+  },
+  {
+    "case": "variant-centred",
+    "component": {
+      "type": "column",
+      "align": "center",
+      "gap": 4,
+      "children": [
+        {
+          "type": "text",
+          "align": "center",
+          "text": "Centred"
+        }
+      ]
+    }
+  },
+  {
+    "case": "variant-gradient",
+    "component": {
+      "type": "column",
+      "gap": 8,
+      "padding": [16, 16, 16, 16],
+      "backgroundGradient": {
+        "type": "linear",
+        "angle": 180,
+        "stops": [
+          {
+            "color": "#FFFFFF",
+            "at": 0
+          },
+          {
+            "color": "#E8EEFF",
+            "at": 60
+          },
+          {
+            "color": "#C9D6FF",
+            "at": 100
+          }
+        ]
+      },
+      "children": [
+        {
+          "type": "text",
+          "id": "col-text",
+          "text": "Your plan renews soon",
+          "textColor": "#111827"
+        }
+      ]
+    }
+  },
+  {
+    "case": "variant-circle",
+    "component": {
+      "type": "column",
+      "width": 140,
+      "height": 140,
+      "borderRadius": 999,
+      "backgroundColor": "accent",
+      "align": "center",
+      "justify": "center",
+      "children": [
+        {
+          "type": "text",
+          "text": "LEVEL 4",
+          "align": "center",
+          "textColor": "buttonText",
+          "fontWeight": "semibold"
+        }
+      ]
+    }
+  }
+]

@@ -14,8 +14,16 @@ final class SignedInUser: @unchecked Sendable {
     /// is never taken.
     let tokenSubject: String?
 
+    /// Opened once in-app messages know of this sign-in (`Identity.arrived(within:)`).
+    let arriving: Gate
+    /// How many logouts had begun when identify() was called for them: the next one signs
+    /// them out.
+    let logoutsBefore: Int
+
     /// `now`: the device's clock as the token arrives (see ``expiryOf(_:now:)``).
-    init(token: String, now: Date = Date()) {
+    init(token: String, now: Date = Date(), arriving: Gate = Gate(), logoutsBefore: Int = 0) {
+        self.arriving = arriving
+        self.logoutsBefore = logoutsBefore
         let claims = claimsOf(token)
         current = Locked((token, expiryOf(claims, now: now)))
         tokenSubject = claims.subject
@@ -59,6 +67,8 @@ final class SignedInUser: @unchecked Sendable {
 ///
 /// - The latest `signIn()` or `end()` wins, whatever order tokens arrive in. `signOut()`
 ///   only signs out the user it names, so a newer sign-in still wins.
+/// - Calls take their order as they're made: a logout signs out whoever an earlier
+///   `signIn()` signs in, even later, and never a user from a later one.
 /// - Work started for one user never carries on as the next: it captures `user`.
 /// - A refused token is refreshed once, shared by every call that was refused.
 ///
@@ -68,21 +78,43 @@ final class Identity: @unchecked Sendable {
         var user: SignedInUser?
         /// Counts signIn() and end() calls, so only the latest sets the user.
         var calls = 0
+        /// The call that last decided who's signed in: an earlier one can't any more.
+        var decidedBy = 0
+        /// Calls that sign no one in: a later one was made with no logout between them, or
+        /// a logout stopped waiting for them.
+        var abandoned: Set<Int> = []
+        /// Counts the logouts begun, and how many had as the latest signIn() was called.
+        var logouts = 0
+        var logoutsBeforeSignIn = 0
         var signingIn: Task<Void, Error>?
+        /// The `sub` of the token the latest signIn() was given; nil if it fetches one.
+        var signingInSubject: String?
+        /// Set once a later signIn() replaces the latest, with no logout between them.
+        var isSigningInReplaced: Locked<Bool>?
+        /// Opens once the latest sign-in has signed its user in, before the work that follows
+        /// it, such as push registration, which may be slow; or once it ended without.
+        var arriving: Gate?
+        /// Whom the latest sign-in signed in, once it has.
+        var arrival: Locked<SignedInUser?>?
         var pendingRefresh: Task<String, Error>?
-        /// The user `logout()` is signing out: still signed in to send and detach, but new
-        /// events and app opens no longer join them.
-        var leaving: SignedInUser?
-        /// The last signIn() call made before the latest logout began. A sign-in from one of
-        /// those calls lands already leaving; a later one is a new sign-in.
-        var logoutThrough = 0
         /// Refreshes the token shortly before it expires.
         var refreshTimer: Task<Void, Never>?
+
+        /// The latest sign-in hasn't signed its user in yet, or ended.
+        var isSignInUnderWay: Bool { arriving.map { !$0.isOpen } ?? false }
+        /// The signed-in user, unless a logout has begun since they signed in.
+        var capturingUser: SignedInUser? { user.flatMap { $0.logoutsBefore == logouts ? $0 : nil } }
+        /// The latest sign-in hasn't settled who's signed in, and may sign in someone other
+        /// than `user`.
+        func maySignInAnother(than user: SignedInUser) -> Bool {
+            isSignInUnderWay && decidedBy < calls && signingInSubject != user.subject
+        }
 
         /// No one is signed in, or signing out; nothing is pending for whoever was.
         mutating func clearUser() {
             user = nil
-            leaving = nil
+            // Not one still to come, which a later sign-in is waiting for.
+            if arrival?.current != nil { arrival = nil }
             pendingRefresh = nil
             refreshTimer?.cancel()
             refreshTimer = nil
@@ -140,57 +172,155 @@ final class Identity: @unchecked Sendable {
         }
     }
 
-    /// Who new activity belongs to: the signed-in user, unless they're signing out.
-    var capturingUser: SignedInUser? {
-        state.withLock { state in state.user === state.leaving ? nil : state.user }
-    }
+    /// The signed-in user, unless a logout has begun since they signed in: then they're only
+    /// signed in to send and detach. Whose a new event is: ``capturingSubject``.
+    var capturingUser: SignedInUser? { state.withLock { $0.capturingUser } }
 
-    var capturingSubject: String? { capturingUser?.subject }
-
-    /// A logout begins: nothing new joins whoever is signed in, or whoever a sign-in already
-    /// under way signs in. Returns who is signed in, and that sign-in, with its call, for
-    /// the logout to wait for.
-    func beginLogout() -> (user: SignedInUser?, signIn: Task<Void, Error>?, call: Int) {
+    /// Whom a call the app makes now is about, fixed before this returns: the user of a
+    /// sign-in under way, else whoever is signed in, and never one from a later identify().
+    /// The task ends once that sign-in has; nil if it signs no one in, nobody is signed in, or
+    /// a logout has begun.
+    func startFindingUser() -> Task<SignedInUser?, Never> {
         state.withLock { state in
-            state.logoutThrough = state.calls
-            state.leaving = state.user
-            return (state.user, state.signingIn, state.calls)
+            guard state.logoutsBeforeSignIn == state.logouts else { return Task { nil } }
+            let signIn = state.signingIn, signedIn = state.user
+            let arrival = state.isSignInUnderWay ? state.arrival : nil
+            return Task {
+                _ = try? await signIn?.value
+                return arrival.map { $0.current } ?? signedIn
+            }
         }
     }
 
-    /// Whom a logout signs out: the user signed in as it began, or by a sign-in already
-    /// under way then, if still signed in.
-    var leavingUser: SignedInUser? { state.withLock { $0.leaving } }
+    /// Whose an inbox change called now is: the user a sign-in under way signs in, or whoever
+    /// is signed in; never a later one's. Waits for that sign-in for `seconds` at most, and
+    /// not for the push registration that follows. Nil with nobody signed in, or signing out.
+    func startFindingInboxUser(within seconds: Double) -> Task<SignedInUser?, Error> {
+        state.withLock { state in
+            guard state.logoutsBeforeSignIn == state.logouts else { return Task { nil } }
+            let signedIn = state.user
+            guard state.isSignInUnderWay, let arriving = state.arriving, let arrival = state.arrival else { return Task { signedIn } }
+            return Task {
+                await arriving.wait(upTo: seconds)
+                guard arriving.isOpen else { throw signInTooSlow }
+                // One that failed leaves whoever was signed in.
+                return arrival.current ?? signedIn
+            }
+        }
+    }
 
-    /// Signs in with `token`, or one from `fetchUserToken`, then runs `onSignedIn`. Does
-    /// nothing if a later signIn() or end() has decided who's signed in meanwhile.
-    func signIn(
-        token: String?,
+    /// A logout has begun since `user` signed in.
+    func isLeaving(_ user: SignedInUser) -> Bool {
+        state.withLock { user.logoutsBefore != $0.logouts }
+    }
+
+    /// Whose an event tracked now is; nil if it waits for the next sign-in. While an
+    /// identify() may still sign someone else in, it waits for whoever that is: if the call
+    /// fails, it stays waiting, as it may not be the user's who's still signed in.
+    var capturingSubject: String? {
+        state.withLock { state in
+            guard let user = state.capturingUser, !state.maySignInAnother(than: user) else { return nil }
+            return user.subject
+        }
+    }
+
+    /// A logout as it began.
+    struct Logout: Sendable {
+        /// Its own among every client's, for the events it marks as dropped.
+        let id = newId()
+        /// Which it is since launch, from 1.
+        let number: Int
+        /// Who was signed in.
+        let user: SignedInUser?
+        /// The latest sign-in, for the logout to wait for, and its call.
+        let signIn: Task<Void, Error>?
+        let call: Int
+        /// That sign-in was called since the logout before, and hadn't signed its user in yet.
+        let isSignInUnderWay: Bool
+        /// It drops every event waiting for a sign-in: they're those of the user it signs
+        /// out. With nobody to sign out, or only someone an earlier logout is signing out, it
+        /// drops only those on a signed-in user's visit.
+        let dropsAllWaitingEvents: Bool
+    }
+
+    /// A logout begins: nothing new joins whoever is signed in, or whoever a sign-in already
+    /// under way signs in.
+    func beginLogout() -> Logout {
+        state.withLock { state in
+            let isSignInUnderWay = state.logoutsBeforeSignIn == state.logouts && state.isSignInUnderWay
+            let signsOutUser = state.capturingUser != nil
+            state.logouts += 1
+            return Logout(
+                number: state.logouts, user: state.user, signIn: state.signingIn, call: state.calls,
+                isSignInUnderWay: isSignInUnderWay, dropsAllWaitingEvents: isSignInUnderWay || signsOutUser
+            )
+        }
+    }
+
+    /// Whom `logout` signs out: the user signed in as it began, or by a sign-in already
+    /// under way then, if still signed in.
+    func leavingUser(in logout: Logout) -> SignedInUser? {
+        user.flatMap { $0.logoutsBefore < logout.number ? $0 : nil }
+    }
+
+    /// Signs in with `token`, or one from `fetchUserToken`, then runs `onSignedIn`; first
+    /// waits for `earlier`, if any. The call takes its place in the order before this
+    /// returns. Does nothing if a later signIn() or end() has decided who's signed in
+    /// meanwhile.
+    func startSignIn(
+        token: String?, after earlier: Task<Void, Never>? = nil,
         onSignedIn: @escaping @Sendable () async throws -> Void
-    ) async throws {
+    ) -> Task<Void, Error> {
         // Counted and recorded together, so `signingIn` is always the latest call's.
-        let task = state.withLock { state -> Task<Void, Error> in
+        state.withLock { state -> Task<Void, Error> in
+            // The last call's user would only be replaced; one a logout is to sign out still
+            // signs in, to send and detach as them.
+            if state.logoutsBeforeSignIn == state.logouts {
+                state.abandoned.insert(state.calls)
+                state.isSigningInReplaced?.withLock { $0 = true }
+            }
+            let isReplaced = Locked(false)
+            state.isSigningInReplaced = isReplaced
             state.calls += 1
-            let call = state.calls
+            let call = state.calls, logoutsBefore = state.logouts
+            state.logoutsBeforeSignIn = logoutsBefore
+            state.signingInSubject = token.flatMap(subjectOf)
+            let arriving = Gate()
+            state.arriving = arriving
+            let arrival = Locked<SignedInUser?>(nil)
+            state.arrival = arrival
             let task = Task {
+                defer { arriving.open() }
+                await earlier?.value
                 let userToken: String
-                if let token { userToken = token } else { userToken = try await self.fetchToken() }
+                if let token {
+                    userToken = token
+                } else {
+                    do {
+                        userToken = try await self.fetchToken()
+                    } catch {
+                        // A later call decides who's signed in: this one just ends.
+                        if isReplaced.current { return }
+                        throw error
+                    }
+                }
                 let user = self.state.withLock { state -> SignedInUser? in
-                    guard state.calls == call else { return nil }
-                    let user = SignedInUser(token: userToken, now: self.now())
+                    guard call > state.decidedBy, !state.abandoned.contains(call) else { return nil }
+                    state.decidedBy = call
+                    state.abandoned = state.abandoned.filter { $0 > call }
+                    let user = SignedInUser(token: userToken, now: self.now(), arriving: arriving, logoutsBefore: logoutsBefore)
                     state.user = user
-                    state.leaving = call <= state.logoutThrough ? user : nil
                     state.pendingRefresh = nil
                     return state.user
                 }
                 guard let user else { return }
+                arrival.withLock { $0 = user }
                 self.scheduleRefresh(for: user, atOnceIfDue: true)
                 try await onSignedIn()
             }
             state.signingIn = task
             return task
         }
-        try await task.value
     }
 
     /// Signs `user` out, if they're still the one signed in. True if they were.
@@ -207,15 +337,23 @@ final class Identity: @unchecked Sendable {
     func end() {
         state.withLock { state in
             state.calls += 1
+            state.decidedBy = state.calls
             state.clearUser()
         }
     }
 
-    /// Abandons the sign-in from `call` if it's still the latest, keeping whoever is signed
-    /// in now: its token, when it comes, signs no one in. A later call has already
-    /// superseded it, and is left alone. Work it began once signed in carries on.
+    /// Abandons the sign-in from `call`, keeping whoever is signed in now: its token, when it
+    /// comes, signs no one in. Work it began once signed in carries on.
     func abandonSignIn(_ call: Int) {
-        state.withLock { if $0.calls == call { $0.calls += 1 } }
+        state.withLock { _ = $0.abandoned.insert(call) }
+    }
+
+    /// Waits, for `seconds` at most, until the latest sign-in has signed its user in, or ended
+    /// without: not for the push registration that follows.
+    func arrived(within seconds: Double) async -> Bool {
+        guard let arriving = state.withLock({ $0.arriving }) else { return true }
+        await arriving.wait(upTo: seconds)
+        return arriving.isOpen
     }
 
     /// Waits for the latest sign-in. Its own caller handles its errors.

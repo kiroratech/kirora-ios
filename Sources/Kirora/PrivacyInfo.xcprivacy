@@ -54,8 +54,19 @@
 		</dict>
 	</array>
 	<!-- The SDK keeps its state in its own files, not UserDefaults, and reads no file
-	     timestamps, boot time, disk space or keyboards. -->
+	     timestamps, disk space or keyboards. It reads the time since boot
+	     (ProcessInfo.systemUptime) only to measure time between events in the app, such as
+	     how long a message has been on screen; it never leaves the device. -->
 	<key>NSPrivacyAccessedAPITypes</key>
-	<array/>
+	<array>
+		<dict>
+			<key>NSPrivacyAccessedAPIType</key>
+			<string>NSPrivacyAccessedAPICategorySystemBootTime</string>
+			<key>NSPrivacyAccessedAPITypeReasons</key>
+			<array>
+				<string>35F9.1</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

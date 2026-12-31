@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import Kirora
+@_spi(Wrapper) @testable import Kirora
 
 private func deletes(_ app: TestApp) -> [SentRequest] {
     app.server.requests.filter { $0.method == "DELETE" }
@@ -73,6 +73,90 @@ struct DeviceSecretTests {
         // Room for a busy machine: the resumed detachment starts behind the new client's setup.
         #expect(await eventually(5) { deletes(app).contains { $0.headers["Authorization"] == "Device \(secret)" } })
         #expect(await eventually { kirora.push.pendingDetachments == 0 && !kirora.push.registered })
+    }
+
+    /// The app closes while a logout still waits, here for a sign-in that never comes, with
+    /// the user signed in or not: the next launch detaches the device.
+    @Test(arguments: [false, true]) func aLogoutCutShortIsFinishedAtTheNextLaunch(relaunched: Bool) async throws {
+        let app = TestApp()
+        let fetchUserToken: @Sendable () async throws -> String? = {
+            await sleep(seconds: 30)
+            return nil
+        }
+        var kirora = app.start(fetchUserToken: fetchUserToken, push: .enabled)
+        try await kirora.identify(userToken("A"))
+        if relaunched {
+            kirora.destroy()
+            kirora = app.start(fetchUserToken: fetchUserToken, push: .enabled)
+        }
+        _ = kirora.startIdentify()
+        _ = kirora.startLogout()
+        #expect(deletes(app).isEmpty)
+        kirora.destroy()
+
+        kirora = app.start(push: .enabled)
+        #expect(await eventually(5) { deletes(app).count == 1 })
+        #expect(await eventually { !kirora.push.registered })
+    }
+
+    /// A registration under way as the logout begins, answered while the logout waits.
+    @Test func aRegistrationThatLandsDuringALogoutCutShortIsDetachedToo() async throws {
+        let app = TestApp()
+        app.server.answer { request in
+            switch request.method {
+            case "PUT": return FakeAnswer(status: 200, body: .object(["data": .object(["lastSeenAt": .string("2026-11-16T09:00:00.000Z")])]), delay: 0.15)
+            // The detachment itself never gets through before the app closes.
+            case "DELETE" where request.headers["Authorization"]?.hasPrefix("Bearer ") == true: return .networkError
+            default: return nil
+            }
+        }
+        var kirora = app.start(push: .enabled)
+        let signIn = kirora.startIdentify(userToken("A"))
+        #expect(await eventually { registrations(app).count == 1 })
+        _ = kirora.startLogout()
+        try await signIn.value
+        kirora.destroy()
+
+        kirora = app.start(push: .enabled)
+        #expect(await eventually(5) { deletes(app).contains { $0.headers["Authorization"]?.hasPrefix("Device ") == true } })
+        #expect(await eventually { !kirora.push.registered })
+    }
+
+    /// The app closes during a logout, before Kirora has answered a registration: it may have
+    /// counted, so the next launch detaches the device, until a new registration starts.
+    @Test(arguments: [false, true]) func aRegistrationNeverAnsweredIsDetachedAtTheNextLaunch(isOffline: Bool) async throws {
+        let app = TestApp()
+        let isClosed = Locked(false), canAnswer = Locked(false)
+        app.server.answer { request in
+            if request.method == "PUT", !isClosed.current {
+                var answer = FakeAnswer.ok()
+                answer.canAnswer = { canAnswer.current }
+                return answer
+            }
+            return request.method == "DELETE" && isOffline ? .networkError : nil
+        }
+        var kirora = app.start(push: .enabled)
+        _ = kirora.startIdentify(userToken("A"))
+        #expect(await eventually { registrations(app).count == 1 })
+        _ = kirora.startLogout()
+        #expect(deletes(app).isEmpty)
+        isClosed.withLock { $0 = true }
+        kirora.destroy()
+
+        kirora = app.start(push: .enabled)
+        #expect(await eventually { !deletes(app).isEmpty })
+        let delete = try #require(deletes(app).first)
+        #expect(delete.headers["Authorization"] == "Device \(registrations(app)[0].deviceSecret ?? "")")
+        #expect(delete.query["lastSeenAt"] == nil)
+        try await kirora.identify(userToken("B"))
+        #expect(registrations(app).count == 2)
+        #expect(kirora.push.pendingDetachments == 0)
+        // Nothing is left to undo B's.
+        let sent = deletes(app).count
+        await kirora.push.retryDetachmentsNow()
+        #expect(deletes(app).count == sent)
+        #expect(kirora.push.registered)
+        canAnswer.withLock { $0 = true }
     }
 
     /// One refused for good isn't resumed at the next launch.

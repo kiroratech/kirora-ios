@@ -8,7 +8,8 @@ import Foundation
 /// with two differences the wrapper handles itself:
 ///
 /// - `beforeSend` runs in the wrapper's language, on the events the app tracks, before they
-///   are forwarded here. The SDK's automatic events (`Session Started`, the `Application …`
+///   are forwarded here, with what it returned beside the event as the app recorded it
+///   (``Kirora/track(_:properties:storedProperties:)``). The SDK's automatic events (`Session Started`, the `Application …`
 ///   events) carry no app-supplied values and don't pass through it.
 /// - `fetchUserToken` is answered across the bridge: use ``TokenRequests``.
 @_spi(Wrapper)
@@ -18,11 +19,11 @@ public enum KiroraWrapper {
     /// the client. A name Kirora doesn't know, or a version it would refuse (other than 1 to
     /// 40 of `0-9 A-Z a-z . + -`), is ignored and logged: Kirora would refuse every call.
     public static func setSDK(name: String, version: String) {
-        guard let header = sdkHeaderValue(name: name, version: version) else {
+        guard let identity = wrapperIdentity(name: name, version: version) else {
             Log(level: .error).error("setSDK ignored: expected kirora-react-native or kirora-flutter, and a version of 1 to 40 of 0-9 A-Z a-z . + -")
             return
         }
-        sdkHeader.withLock { $0 = header }
+        sdkIdentity.withLock { $0 = identity }
     }
 
     /// Hooks the SDK into the app's push callbacks (the APNs token, taps, foreground display)
@@ -47,10 +48,10 @@ public enum KiroraWrapper {
 
     /// The wrapper's language went away while the app goes on (a Flutter engine torn down,
     /// a React Native bridge invalidated): its tap listener, deep-link and foreground
-    /// handlers are forgotten, taps are held again, and a tap's link waits again, up to 10
-    /// seconds, for the next ``setDeepLinkHandler(_:)``, as at launch. Unlike
-    /// `setDeepLinkHandler(nil)`, which means "set up, with no handler", so links open at
-    /// once.
+    /// handlers, and element scroller are forgotten. Taps are held again, and a tap's link
+    /// waits again, up to 10 seconds, for the next ``setDeepLinkHandler(_:)``, as at launch.
+    /// Unlike `setDeepLinkHandler(nil)`, which means "set up, with no handler", so links open
+    /// at once.
     public static func wrapperDetached() {
         pushTapEvents.setListener(nil)
         wrapperCallbacks.withLock { $0 = WrapperCallbacks() }
@@ -65,10 +66,11 @@ public enum KiroraWrapper {
         pushTapEvents.setListener(listener)
     }
 
-    /// Asks the app, across the bridge, whether it opened a tapped push's link itself, as
-    /// ``KiroraOptions/handleDeepLink`` does natively. Answered within 1.5 seconds, or the
-    /// SDK opens the link as if there were no handler. The native `handleDeepLink`, if set,
-    /// is asked first.
+    /// Asks the app, across the bridge, whether it opened a link itself, as
+    /// ``KiroraOptions/handleDeepLink`` does natively: a tapped push's, an in-app message's
+    /// or an inbox message's. Answered within 1.5 seconds, or the SDK opens the link as if
+    /// there were no handler. The native `handleDeepLink`, if set, is asked first. The
+    /// SDK's inbox panel closes only once a link has opened in the app.
     ///
     /// After ``installPushIntegration()``, the link of a tap heard before the first call
     /// (the tap that launched the app) waits for it, with a handler or with nil, up to 10
@@ -85,6 +87,19 @@ public enum KiroraWrapper {
     /// decides first.
     public static func setForegroundPresentationHandler(_ handler: (@Sendable ([String: Any]) async -> Bool)?) {
         wrapperCallbacks.withLock { $0.foreground = handler }
+    }
+
+    /// Asks the app, across the bridge, to scroll the element with this id into view, for
+    /// a wrapper whose elements aren't `UIView`s (Flutter), which marks each with an empty
+    /// view that has its `kiroraElementId`. Called when a tour moves on to an element that
+    /// isn't on screen. Bring the marker up to date before answering: whatever the answer,
+    /// the SDK then looks at the marker itself. It waits 1.5 seconds at most.
+    ///
+    /// While there's a scroller, a marker in a window counts as one that can be scrolled to
+    /// even if it's hidden, so hide it while its element is out of view, and remove it when
+    /// the element is gone.
+    public static func setElementScroller(_ scroller: (@MainActor @Sendable (_ elementId: String) async -> Bool)?) {
+        wrapperCallbacks.withLock { $0.scrollToElement = scroller }
     }
 
     /// `fetchUserToken` answered across the bridge. Pass ``fetchUserToken()`` as the option;
@@ -160,11 +175,12 @@ struct WrapperError: Error, CustomStringConvertible {
     init(_ description: String) { self.description = description }
 }
 
-/// What the wrapper attached. Taps and links reach the SDK through iOS, not a client, so
-/// these are process-wide, as `deepLinkHandler` is.
+/// What the wrapper attached. Taps and links reach the SDK through iOS, and elements mark
+/// themselves, without a client, so these are process-wide, as `deepLinkHandler` is.
 struct WrapperCallbacks {
     var deepLink: (@Sendable (URL) async -> Bool)?
     var foreground: (@Sendable ([String: Any]) async -> Bool)?
+    var scrollToElement: (@MainActor @Sendable (String) async -> Bool)?
 }
 
 let wrapperCallbacks = Locked(WrapperCallbacks())
@@ -241,8 +257,11 @@ let wrapperCallbackTimeout: Double = 1.5
 
 /// Asks the wrapper whether it opened `url` itself. False when there's no handler, or no
 /// answer in time.
-func wrapperOpenedLink(_ url: URL, timeout: Double = wrapperCallbackTimeout) async -> Bool {
-    guard let handler = wrapperCallbacks.current.deepLink else { return false }
+func wrapperOpenedLink(
+    _ url: URL, askedOf handler: (@Sendable (URL) async -> Bool)? = wrapperCallbacks.current.deepLink,
+    timeout: Double = wrapperCallbackTimeout
+) async -> Bool {
+    guard let handler else { return false }
     return (try? await withTimeout(seconds: timeout) { await handler(url) }) ?? false
 }
 
@@ -265,16 +284,36 @@ func wrapperData(_ userInfo: [AnyHashable: Any]) -> [String: Any] {
     return data
 }
 
-/// The `Kirora-SDK` header: this SDK's own, or the wrapper's.
-let sdkHeader = Locked("kirora-ios/\(sdkVersion)")
+/// Which SDK this is: its name and version for `Kirora-SDK`, and its platform in in-app
+/// messages' SDK details (format 13.1).
+struct SDKIdentity: Sendable, Equatable {
+    let name: String
+    let version: String
+    let platform: String
+
+    var header: String { "\(name)/\(version)" }
+    /// The version without a pre-release or build part: format 13.1's three numbers.
+    var releaseVersion: String {
+        version.split(whereSeparator: { $0 == "-" || $0 == "+" }).first.map(String.init) ?? version
+    }
+}
+
+/// This SDK, or the wrapper that set its own.
+let sdkIdentity = Locked(SDKIdentity(name: "kirora-ios", version: sdkVersion, platform: "ios"))
+
+/// A wrapper's identity, or nil if the name or version isn't one Kirora accepts.
+func wrapperIdentity(name: String, version: String) -> SDKIdentity? {
+    guard let platform = wrapperSDKPlatforms[name], isValidVersion(version) else { return nil }
+    return SDKIdentity(name: name, version: version, platform: platform)
+}
 
 /// `Kirora-SDK` for a wrapper, or nil if the name or version isn't one.
 func sdkHeaderValue(name: String, version: String) -> String? {
-    wrapperSDKNames.contains(name) && isValidVersion(version) ? "\(name)/\(version)" : nil
+    wrapperIdentity(name: name, version: version)?.header
 }
 
-/// The SDK names Kirora accepts in `Kirora-SDK` from a wrapper.
-private let wrapperSDKNames: Set<String> = ["kirora-react-native", "kirora-flutter"]
+/// The SDK names Kirora accepts in `Kirora-SDK` from a wrapper, with their platform.
+private let wrapperSDKPlatforms = ["kirora-react-native": "reactNative", "kirora-flutter": "flutter"]
 
 /// Kirora's own rule for the version (`[0-9A-Za-z.+-]{1,40}`): anything else is refused with
 /// a 400 on every call.
@@ -293,4 +332,67 @@ func isValidVersion(_ version: String) -> Bool {
 struct UncheckedSendable<Value>: @unchecked Sendable {
     let value: Value
     init(_ value: Value) { self.value = value }
+}
+
+@_spi(Wrapper)
+extension Kirora {
+    /// ``identify(_:)`` for a wrapper, whose calls arrive one after the other without waiting.
+    /// It takes its place before this returns: a ``startLogout()`` made next signs this user
+    /// out, and what's tracked meanwhile waits for them, even with another user still signed in
+    /// and no logout between. It signs in once the
+    /// logouts called before it have finished, so their user's events still go as theirs.
+    ///
+    /// The task ends, or fails, as ``identify(_:)`` does.
+    public func startIdentify(_ userToken: String? = nil) -> Task<Void, Error> {
+        startIdentify(userToken, after: logoutsUnderWay)
+    }
+
+    /// ``track(_:properties:)`` for a wrapper, which runs the app's `beforeSend` itself. It
+    /// takes its place among the calls before this returns, as ``track(_:properties:)`` does.
+    ///
+    /// - Parameters:
+    ///   - properties: The event as the app recorded it, for in-app messages' triggers only:
+    ///     never stored, sent or logged. If they can't be read as JSON, the event triggers
+    ///     nothing, and `storedProperties` are stored all the same.
+    ///   - storedProperties: What to store and send, as `beforeSend` left it; nil if it
+    ///     dropped the event. Tracking consent applies to these alone.
+    public func track(_ name: String, properties: [String: Any], storedProperties: [String: Any]?) {
+        let recorded = jsonProperties(properties, of: name)
+        recordEvent(name, recorded, storing: storedProperties.flatMap { jsonProperties($0, of: name) })
+    }
+
+    /// ``trackScreenView(_:)`` for a wrapper, as ``track(_:properties:storedProperties:)``.
+    /// In-app messages go by `name`, whatever `storedProperties` hold.
+    public func trackScreenView(_ name: String, storedProperties: [String: Any]?) {
+        recordScreenView(name, storing: storedProperties.flatMap { jsonProperties($0, of: screenViewedEvent) })
+    }
+
+    /// ``logout()`` for a wrapper. It takes its place before this returns: nothing tracked
+    /// next joins the user signing out. The task ends as ``logout()`` does.
+    public func startLogout() -> Task<Void, Never> { beginLogout() }
+
+    /// ``setPushConsent(_:)`` for a wrapper. Whose choice it is is fixed before this returns:
+    /// the user signed in, or the one a ``startIdentify(_:)`` under way signs in. It's never
+    /// recorded for a user from a later one. The task ends, or fails, as
+    /// ``setPushConsent(_:)`` does.
+    public func startSetPushConsent(_ granted: Bool) -> Task<Void, Error> { beginSetPushConsent(granted) }
+
+    /// ``setPushEnabled(_:)`` for a wrapper. The choice is saved before this returns, so
+    /// closing the app can't lose it, and the last of several calls wins. The task ends as
+    /// ``setPushEnabled(_:)`` does.
+    public func startSetPushEnabled(_ enabled: Bool) -> Task<Void, Never> { beginSetPushEnabled(enabled) }
+
+    /// ``markInboxMessageRead(_:read:)`` for a wrapper. Its place among the inbox changes, and
+    /// whose it is, are fixed before this returns: a change called later never reaches Kirora
+    /// first, and a ``startLogout()`` called next lets it go. The task ends, or fails, as
+    /// ``markInboxMessageRead(_:read:)`` does.
+    public func startMarkInboxMessageRead(_ messageId: String, read: Bool = true) -> Task<Void, Error> {
+        beginMarkInboxMessageRead(messageId, read: read)
+    }
+
+    /// ``markAllInboxMessagesRead()`` for a wrapper, as ``startMarkInboxMessageRead(_:read:)``.
+    public func startMarkAllInboxMessagesRead() -> Task<Void, Error> { beginMarkAllInboxMessagesRead() }
+
+    /// ``deleteInboxMessage(_:)`` for a wrapper, as ``startMarkInboxMessageRead(_:read:)``.
+    public func startDeleteInboxMessage(_ messageId: String) -> Task<Void, Error> { beginDeleteInboxMessage(messageId) }
 }

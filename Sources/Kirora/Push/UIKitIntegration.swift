@@ -538,13 +538,13 @@ final class NotificationCenterProxy: NSObject, UNUserNotificationCenterDelegate,
     }
 }
 
-/// Opens a push's link: first the app's `handleDeepLink`, if it opens the link itself. One of
-/// the app's own universal links (a host it lists in `KiroraUniversalLinkHosts`) then goes to
-/// the app delegate, as iOS hands it one. Anything else, or one the delegate doesn't take,
-/// opens with `UIApplication.open`: the browser, or the app that owns the link.
+/// Opens a push's or a message's link that the app's `handleDeepLink` didn't take. One of the
+/// app's own universal links (a host it lists in `KiroraUniversalLinkHosts`) goes to the app
+/// delegate, as iOS hands it one. Anything else, or one the delegate doesn't take,
+/// opens with `UIApplication.open`: the browser, or the app that owns the link. Answers
+/// whether it opened in this app.
 @MainActor
-func openPushLink(_ url: URL, handleDeepLink: (@MainActor @Sendable (URL) -> Bool)?) {
-    if handleDeepLink?(url) == true { return }
+func openPushLink(_ url: URL) -> Bool {
     let application = UIApplication.shared
     // Only for listed hosts: Flutter's and React Native's app delegates say they handled any
     // web link, which would swallow every other one. A scene delegate is never handed one:
@@ -554,9 +554,10 @@ func openPushLink(_ url: URL, handleDeepLink: (@MainActor @Sendable (URL) -> Boo
         let activity = NSUserActivity(activityType: NSUserActivityTypeBrowsingWeb)
         activity.webpageURL = url
         if application.delegate?.application?(application, continue: activity, restorationHandler: { _ in }) == true {
-            return
+            return true
         }
     }
     application.open(url, options: [:], completionHandler: nil)
+    return hasScheme(url, in: ownURLSchemes)
 }
 #endif

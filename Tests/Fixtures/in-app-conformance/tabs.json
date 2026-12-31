@@ -1,0 +1,127 @@
+[
+  {
+    "case": "required",
+    "component": {
+      "type": "tabs",
+      "tabs": [
+        {
+          "label": "Monthly",
+          "children": [
+            {
+              "type": "text",
+              "text": "$10 a month"
+            }
+          ]
+        },
+        {
+          "label": "Yearly",
+          "children": [
+            {
+              "type": "text",
+              "text": "$96 a year"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "case": "every-property",
+    "component": {
+      "type": "tabs",
+      "id": "billing_period",
+      "tabs": [
+        {
+          "label": "Monthly",
+          "children": [
+            {
+              "type": "choicePicker",
+              "questionId": "plan_monthly",
+              "label": "Plan",
+              "options": [
+                {
+                  "value": "plus",
+                  "label": "Plus",
+                  "detail": "$10 / month"
+                },
+                {
+                  "value": "pro",
+                  "label": "Pro",
+                  "detail": "$20 / month"
+                }
+              ],
+              "required": true
+            }
+          ]
+        },
+        {
+          "label": "Yearly · save 20%",
+          "children": [
+            {
+              "type": "choicePicker",
+              "questionId": "plan_yearly",
+              "label": "Plan",
+              "options": [
+                {
+                  "value": "plus",
+                  "label": "Plus",
+                  "detail": "$96 / year"
+                },
+                {
+                  "value": "pro",
+                  "label": "Pro",
+                  "detail": "$192 / year"
+                }
+              ],
+              "required": true
+            }
+          ]
+        }
+      ]
+    }
+  },
+  {
+    "case": "variant-four-tabs",
+    "component": {
+      "type": "tabs",
+      "tabs": [
+        {
+          "label": "Day",
+          "children": [
+            {
+              "type": "text",
+              "text": "Day"
+            }
+          ]
+        },
+        {
+          "label": "Week",
+          "children": [
+            {
+              "type": "text",
+              "text": "Week"
+            }
+          ]
+        },
+        {
+          "label": "Month",
+          "children": [
+            {
+              "type": "text",
+              "text": "Month"
+            }
+          ]
+        },
+        {
+          "label": "Year",
+          "children": [
+            {
+              "type": "text",
+              "text": "Year"
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

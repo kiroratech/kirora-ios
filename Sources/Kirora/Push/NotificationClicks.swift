@@ -26,7 +26,7 @@ public final class KiroraListenerRegistration: Sendable {
         self.onRemove = onRemove
     }
 
-    /// Stops the listener hearing taps. Safe to call more than once.
+    /// Stops the listener. Safe to call more than once.
     public func remove() { onRemove() }
 }
 
@@ -44,22 +44,12 @@ extension Kirora {
     public static func addNotificationClickListener(
         _ listener: @escaping @MainActor @Sendable (KiroraPushTap) -> Void
     ) -> KiroraListenerRegistration {
-        // One stream, read by one task on the main actor: taps reach the listener in the order
-        // they were heard, held ones first.
-        let (taps, continuation) = AsyncStream<KiroraPushTap>.makeStream()
-        // Checked before each tap: one already queued when it's removed isn't heard.
-        let removed = Locked(false)
-        Task { @MainActor in
-            for await tap in taps {
-                if removed.current { break }
-                listener(tap)
-            }
-        }
-        let id = pushTapEvents.addAppListener { tap in continuation.yield(tap) }
+        // Taps reach the listener in the order they were heard, held ones first.
+        let listener = AppListener(listener)
+        let id = pushTapEvents.addAppListener { tap in listener.send(tap) }
         return KiroraListenerRegistration {
-            removed.withLock { $0 = true }
             pushTapEvents.removeAppListener(id)
-            continuation.finish()
+            listener.stop()
         }
     }
 }

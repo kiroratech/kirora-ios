@@ -1,0 +1,44 @@
+[
+  {
+    "case": "required",
+    "component": {
+      "type": "progress",
+      "value": 880,
+      "max": 1000,
+      "label": "Points"
+    }
+  },
+  {
+    "case": "every-property",
+    "component": {
+      "type": "progress",
+      "id": "usage",
+      "value": 1000,
+      "max": 1000,
+      "label": "Contacts this month",
+      "color": "#2447D6",
+      "trackColor": "#DCDCDD",
+      "fullColor": "#B42318",
+      "height": 12
+    }
+  },
+  {
+    "case": "variant-over-max",
+    "component": {
+      "type": "progress",
+      "value": 1250.5,
+      "max": 1000,
+      "label": "Points",
+      "color": "accent"
+    }
+  },
+  {
+    "case": "variant-empty",
+    "component": {
+      "type": "progress",
+      "value": 0,
+      "max": 7,
+      "label": "Days done this week"
+    }
+  }
+]

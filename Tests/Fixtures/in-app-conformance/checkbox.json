@@ -1,0 +1,52 @@
+[
+  {
+    "case": "required",
+    "component": {
+      "type": "checkbox",
+      "questionId": "copy",
+      "label": "Send me a copy of my answers"
+    }
+  },
+  {
+    "case": "every-property",
+    "component": {
+      "type": "checkbox",
+      "questionId": "terms",
+      "label": "I accept the terms",
+      "required": true,
+      "requiredMessage": "Accept the terms to continue"
+    }
+  },
+  {
+    "case": "variant-long-label",
+    "component": {
+      "type": "checkbox",
+      "questionId": "updates",
+      "label": "Tell me about new features, at most once a month, in the language I use the app in"
+    }
+  },
+  {
+    "case": "variant-links",
+    "component": {
+      "type": "checkbox",
+      "id": "consent",
+      "questionId": "consent",
+      "label": "I agree to the privacy policy",
+      "spans": [
+        {
+          "text": "I agree to the "
+        },
+        {
+          "text": "privacy policy",
+          "textColor": "accent",
+          "actions": [
+            {
+              "type": "openUrl",
+              "url": "https://example.com/privacy"
+            }
+          ]
+        }
+      ]
+    }
+  }
+]

@@ -1,0 +1,137 @@
+[
+  {
+    "case": "required",
+    "component": {
+      "type": "button",
+      "id": "ok",
+      "text": "OK",
+      "actions": [
+        {
+          "type": "dismiss"
+        }
+      ]
+    }
+  },
+  {
+    "case": "every-property",
+    "component": {
+      "type": "button",
+      "id": "secure",
+      "text": "Secure my account",
+      "variant": "primary",
+      "borderRadius": 64,
+      "width": "fill",
+      "actions": [
+        {
+          "type": "openUrl",
+          "url": "https://example.com/security"
+        },
+        {
+          "type": "track",
+          "name": "Security Opened",
+          "properties": {
+            "source": "modal"
+          }
+        },
+        {
+          "type": "dismiss"
+        }
+      ]
+    }
+  },
+  {
+    "case": "variant-secondary",
+    "component": {
+      "type": "button",
+      "id": "later",
+      "text": "Later",
+      "variant": "secondary",
+      "actions": [
+        {
+          "type": "dismiss"
+        }
+      ]
+    }
+  },
+  {
+    "case": "variant-copy-code",
+    "component": {
+      "type": "button",
+      "id": "copy_code",
+      "text": "Copy SAVE10",
+      "variant": "secondary",
+      "fontFamily": "monospace",
+      "actions": [
+        {
+          "type": "copyText",
+          "text": "SAVE10"
+        }
+      ]
+    }
+  },
+  {
+    "case": "variant-request-review",
+    "component": {
+      "type": "button",
+      "id": "rate",
+      "text": "Rate the app",
+      "actions": [
+        {
+          "type": "requestReview"
+        },
+        {
+          "type": "dismiss"
+        }
+      ]
+    }
+  },
+  {
+    "case": "variant-snooze",
+    "component": {
+      "type": "button",
+      "id": "remind",
+      "text": "Remind me tomorrow",
+      "variant": "secondary",
+      "actions": [
+        {
+          "type": "snooze",
+          "for": {
+            "value": 1,
+            "unit": "days"
+          }
+        }
+      ]
+    }
+  },
+  {
+    "case": "variant-show-message",
+    "component": {
+      "type": "button",
+      "id": "more",
+      "text": "Tell me more",
+      "actions": [
+        {
+          "type": "showMessage",
+          "templateId": "0193f5a2-7c1e-7b3a-9d4e-2f6a8b1c3d5e",
+          "mode": "modal"
+        }
+      ]
+    }
+  },
+  {
+    "case": "variant-complete",
+    "component": {
+      "type": "button",
+      "id": "done",
+      "text": "Done",
+      "actions": [
+        {
+          "type": "complete"
+        },
+        {
+          "type": "dismiss"
+        }
+      ]
+    }
+  }
+]
